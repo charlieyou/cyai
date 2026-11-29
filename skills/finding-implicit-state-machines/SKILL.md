@@ -1,6 +1,6 @@
 ---
 name: finding-implicit-state-machines
-description: "Finds implicit state machines in Rust code (coupled bool or Option fields, unowned tasks, timers, or sockets, and racing async completions) and refactors them into algebraic State, Event, and Effect enums with pure functional transitions and centralized transition logging. Use when asked to find implicit state machines, when debugging flaky lifecycle bugs (stuck states, double-fires, dropped connections, stale async completions), or before changing stateful async flows such as reconnecting, failover, streaming, or session management. Not for stateless transforms or independent flags that hold no shared invariants."
+description: "Finds implicit state machines in Rust code (coupled bool or Option fields, unowned tasks, timers, or sockets, and racing async completions), refactors them into algebraic State, Event, and Effect enums with pure functional transitions and centralized transition logging, and verifies costly races with TLA+ and everystate (model checking and trace conformance). Use when asked to find implicit state machines, model-check a stateful flow, debug flaky lifecycle bugs (stuck states, double-fires, dropped connections, stale async completions), or change stateful async flows such as reconnecting, failover, streaming, or session management. Not for stateless transforms or independent flags that hold no shared invariants."
 ---
 
 # Finding Implicit State Machines
@@ -374,7 +374,8 @@ mod tests {
 
 - Test the pure core by folding event sequences through `transition` and asserting both the final `State` and the full `Vec<Effect>`: happy path, cancellation mid-flight, stale completions arriving after cancel and reconnect, failure with backoff or failover, and duplicate or out-of-order events.
 - Add one thin integration test for the shell that verifies teardown effects abort live tasks and that real async completions return with the right `AttemptId`.
-- For high-stakes concurrency or distributed races (failover, leader election, multi-task coordination), fuzz arbitrary `Vec<Event>` sequences with `proptest` to check step-by-step invariants (for example, `AttemptId` never decreases, every teardown names an attempt that was started, and `DisconnectRequested` always reaches `Idle`), or model the protocol with `stateright` or TLA+. Replay every counterexample as a deterministic unit test against `transition`.
+- For high-stakes concurrency or distributed races (failover, leader election, leases, multi-task coordination), fuzz arbitrary `Vec<Event>` sequences with `proptest` to check step-by-step invariants (for example, `AttemptId` never decreases, every teardown names an attempt that was started, and `DisconnectRequested` always reaches `Idle`), or model-check the design with `stateright` or TLA+ using `everystate`. Replay every counterexample as a deterministic unit test against `transition`.
+- Read `reference/tla-and-everystate.md` whenever you create a TLA+ model, verify safety or liveness properties with `everystate` (zero-Java Rust TLC-compatible checker), translate a counterexample into a Rust `fold` test, or check recorded Rust execution traces against a spec with `everystate conform`.
 
 ## Common Shortcuts to Avoid
 
