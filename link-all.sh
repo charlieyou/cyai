@@ -1,5 +1,5 @@
 #!/bin/bash
-# Symlink skills and commands from ai-configs to .claude, .codex, and .agents directories
+# Install skills and link configs from ai-configs into user directories
 
 set -e
 
@@ -17,7 +17,7 @@ AMP_PLUGINS="$HOME/.config/amp/plugins"
 CLAUDE_SETTINGS="$HOME/.claude/settings.json"
 STATUSLINE_SCRIPT="$SCRIPT_DIR/.claude/statusline.sh"
 
-mkdir -p "$CLAUDE_SKILLS" "$CODEX_SKILLS" "$AGENTS_SKILLS" "$CLAUDE_COMMANDS" "$CODEX_PROMPTS" "$CLAUDE_AGENTS" "$CLAUDE_WORKFLOWS" "$AMP_PLUGINS"
+mkdir -p "$CLAUDE_SKILLS" "$CODEX_SKILLS" "$AGENTS_SKILLS" "$CLAUDE_WORKFLOWS" "$AMP_PLUGINS"
 
 # Statusline is configured in settings.json instead of symlinked into ~/.claude.
 if [[ -L "$HOME/.claude/statusline.sh" ]]; then
@@ -29,13 +29,15 @@ if [[ -L "$HOME/.claude/statusline.sh" ]]; then
     fi
 fi
 
-# Clean up stale symlinks (broken symlinks in managed directories)
+# Clean up stale symlinks, including old command and agent installs.
 cleaned=()
 for dir in "$CLAUDE_SKILLS" "$CODEX_SKILLS" "$AGENTS_SKILLS" "$CLAUDE_COMMANDS" "$CODEX_PROMPTS" "$CLAUDE_AGENTS" "$CLAUDE_WORKFLOWS" "$AMP_PLUGINS" "$HOME/.claude" "$HOME/.local/bin"; do
     for link in "$dir"/*; do
         [[ ! -L "$link" ]] && continue
-        # Clean any broken symlink in managed directories
-        if [[ ! -e "$link" ]]; then
+        # A retired skill can leave local files behind in its source directory.
+        if [[ ! -e "$link" ]] ||
+            [[ ( "$dir" == "$CLAUDE_SKILLS" || "$dir" == "$CODEX_SKILLS" || "$dir" == "$AGENTS_SKILLS" ) &&
+                "$link" -ef "$SCRIPT_DIR/skills/${link##*/}" && ! -f "$link/SKILL.md" ]]; then
             rm "$link"
             cleaned+=("$(basename "$link")")
         fi
@@ -61,7 +63,7 @@ copy_skill_to_codex() {
 for link in "$CODEX_SKILLS"/*; do
     [[ ! -L "$link" ]] && continue
     src="$(readlink "$link")"
-    [[ -d "$src" ]] || continue
+    [[ -f "$src/SKILL.md" ]] || continue
     name="$(basename "$link")"
     rm "$link"
     copy_skill_to_codex "$src" "$CODEX_SKILLS/$name"
@@ -70,7 +72,7 @@ done
 # Link skills (directories)
 skills=()
 for skill_dir in "$SCRIPT_DIR"/skills/*/; do
-    [[ ! -d "$skill_dir" ]] && continue
+    [[ ! -f "$skill_dir/SKILL.md" ]] && continue
     skill_name="$(basename "$skill_dir")"
     [[ "$skill_name" == .* ]] && continue
 
@@ -100,53 +102,6 @@ for skill_dir in "$SCRIPT_DIR"/skills/*/; do
     fi
 
     skills+=("$skill_name")
-done
-
-# Link commands (files)
-commands=()
-for cmd_file in "$SCRIPT_DIR"/commands/*.md; do
-    [[ ! -f "$cmd_file" ]] && continue
-    cmd_name="$(basename "$cmd_file")"
-
-    for target in "$CLAUDE_COMMANDS/$cmd_name" "$CODEX_PROMPTS/$cmd_name"; do
-        if [[ -L "$target" ]]; then
-            # Only remove if it points to this repo
-            if [[ "$(readlink "$target")" == "$SCRIPT_DIR"/* ]]; then
-                rm "$target"
-            else
-                echo "Warning: $target is a symlink to another location, skipping"
-                continue 2
-            fi
-        elif [[ -e "$target" ]]; then
-            echo "Warning: $target exists and is not a symlink, skipping"
-            continue 2
-        fi
-        ln -s "$cmd_file" "$target"
-    done
-    commands+=("${cmd_name%.md}")
-done
-
-# Link agents (files)
-agents=()
-for agent_file in "$SCRIPT_DIR"/agents/*.md; do
-    [[ ! -f "$agent_file" ]] && continue
-    agent_name="$(basename "$agent_file")"
-
-    target="$CLAUDE_AGENTS/$agent_name"
-    if [[ -L "$target" ]]; then
-        # Only remove if it points to this repo
-        if [[ "$(readlink "$target")" == "$SCRIPT_DIR"/* ]]; then
-            rm "$target"
-        else
-            echo "Warning: $target is a symlink to another location, skipping"
-            continue
-        fi
-    elif [[ -e "$target" ]]; then
-        echo "Warning: $target exists and is not a symlink, skipping"
-        continue
-    fi
-    ln -s "$agent_file" "$target"
-    agents+=("${agent_name%.md}")
 done
 
 # Link workflows (files) — Claude Code only
@@ -310,8 +265,6 @@ for plugin_dir in "$SCRIPT_DIR"/plugins/amp/*/; do
 done
 
 echo "Linked ${#skills[@]} skills: ${skills[*]}"
-echo "Linked ${#commands[@]} commands: ${commands[*]}"
-echo "Linked ${#agents[@]} agents: ${agents[*]}"
 echo "Linked ${#workflows[@]} workflows: ${workflows[*]}"
 echo "Linked ${#bins[@]} bins: ${bins[*]}"
 echo "Linked ${#claude_files[@]} claude configs: ${claude_files[*]}"
