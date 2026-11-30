@@ -22,7 +22,7 @@ Threads:
 
 Settled / excluded items (for multi-wave audits): <none, or IDs/decisions later reviewer waves must not re-report>.
 
-Rented machines: <none, or the user's request with its date, provider, poller log, job script, where logs go, and "this request covers one machine only">.
+Rented machines: <none, or the user's request with its date, provider, wait deadline and last provisioning result or machine ID, job script, where logs go, and "this request covers one machine only">.
 
 Check-in (follow SKILL.md "The check-in"):
 1. Call get_current_time() and wrap each active worker's get_thread_status in try/catch (check agentState/updatedAt and executorStartup.status). Check branches (<runner worktree log/status, or git ls-remote origin refs/heads/<branch>>), locks (`lslocks` on <lock paths>), and rented machines. Use read_thread before nudging idle or >25m tool_use workers.
