@@ -5,7 +5,7 @@ description: "Runs a read-only, principal-engineer architecture review using par
 
 # Reviewing Architecture
 
-Run a read-only, principal-engineer architecture review that fans out across distinct architectural lenses, deduplicates by root cause, verifies and enriches every finding against the actual code, and writes a Markdown review artifact plus a JSON sidecar formatted for downstream task breakdown (`/create-tasks`, `/bd-breakdown`).
+Run a read-only, principal-engineer architecture review that fans out across distinct architectural lenses, deduplicates by root cause, verifies and enriches every finding against the actual code, and writes a Markdown review artifact plus a JSON sidecar formatted for downstream task breakdown.
 
 ## Inputs and Modes
 
