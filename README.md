@@ -31,6 +31,7 @@ Plugins are symlinked to `~/.config/amp/plugins/` by `link-all.sh`. Run Amp with
 | `coordinating-worker-threads` | Coordinate long-running Amp worker threads |
 | `finding-implicit-state-machines` | Find and verify implicit state machines in Rust |
 | `prompt-engineering` | Review and refine LLM prompts |
+| `ui` | Build and refine Tailwind CSS interfaces |
 | `writing-clear-prose` | Write and revise prose for readability |
 
 ### From Others
