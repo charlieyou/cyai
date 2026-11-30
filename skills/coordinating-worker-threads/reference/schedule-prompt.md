@@ -5,11 +5,11 @@ The schedule prompt is the effort's settings and the coordinator's memory. Fill 
 ```markdown
 Check that the active <effort> worker threads are making real progress, and nudge or correct them if not. Load the coordinating-worker-threads skill.
 
-Base branch: <main, or the branch this effort lands on>. Staging branch (if orb coordinator): <origin/<effort>/staged, or "none">.
+Base branch: <main, or the branch this effort lands on>. Staging branch (if used): <origin/<effort>/staged, or "none">.
 
 Autonomy & pushing (user, <date>): <push each landing / push batches of ... / push staging only; advance waves autonomously or ask between waves>.
 
-Archiving overrides (user, <date>): <default: archive finished workers immediately and leave already-stopped errored threads open; note any user override>.
+Worker cleanup (standing user skill default, or user override <date>): archive finished workers/sub-coordinators and replaced still-running wedged threads with update_thread({ thread: <id>, archived: true }) (plus stop_running_turn: true when wedged) and delete finished workers' verified remote branches per reference/landing.md; leave already-stopped errored threads unarchived; omit remove_worktree.
 
 CI webhooks: <supported / unavailable — check via gh run list --commit <sha>>.
 
