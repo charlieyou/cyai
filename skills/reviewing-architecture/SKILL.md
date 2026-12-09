@@ -1,206 +1,200 @@
 ---
 name: reviewing-architecture
-description: "Runs a read-only, principal-engineer architecture review using parallel architectural lenses (boundaries, testability, complexity, cohesion, abstraction), deduplicating by root cause, ranking fixes by leverage, adversarially verifying and enriching each finding against code, and writing an ASD-STE100 Markdown report plus JSON sidecar for task breakdown. Use when asked for an architecture review, codebase design audit, structural refactor plan, or high-leverage technical debt review, including fast, smart, or max depth or delta comparisons against a prior review. Not for style or lint passes, PR diff code review, or general correctness bug hunts."
+description: "Runs a read-only architecture review aligned with A Philosophy of Software Design (deep modules, narrow interfaces, information hiding) and deslop-please. Use for codebase design audits, structural refactor plans, technical debt reviews (fast, smart, or max depth), or delta reviews against a prior report. Not for PR diff reviews, style or lint passes, single-bug hunts, or interactive HTML deepening (use improve-codebase-architecture)."
 ---
 
 # Reviewing Architecture
 
-Run a read-only, principal-engineer architecture review that fans out across distinct architectural lenses, deduplicates by root cause, verifies and enriches every finding against the actual code, and writes a Markdown review artifact plus a JSON sidecar formatted for downstream task breakdown.
+Run a read-only architecture review grounded in John Ousterhout's *A Philosophy of Software Design* and aligned with `deslop-please`. Fan out across orthogonal lenses, deduplicate by root cause, adversarially verify every finding against code, callers, invariants, and linter rules, and write one structured Markdown report.
 
 ## Inputs and Modes
 
-Infer these parameters from the user's request and use the defaults for any that are omitted:
+Infer omitted parameters from defaults:
 
-- `mode`: `fast`, `smart` (default), or `max`. `fast` runs 3 combined lenses; `smart` runs 5 separate lenses; `max` runs 5 separate lenses plus a bounded completeness-critic and gap-finder round.
-- `scope`: directories or files to review. Default: the entire repository, starting from entry points and high-traffic modules.
-- `focus`: optional free-text emphasis, such as "the API layer" or "session lifecycle". Default: none.
-- `out`: Markdown artifact path. Default: `docs/architecture-review.md`. The JSON sidecar sits next to it with `.json` replacing `.md` (default: `docs/architecture-review.json`).
-- `prior`: optional path to a previous review artifact (`.md` or `.json`). When set, findings are tagged `new` or `known` and the report adds a `## Since last review` delta section.
+- `mode`: `fast` (2 combined lenses), `smart` (default; 4 orthogonal lenses), or `max` (4 lenses plus one completeness-critic and gap-finder round).
+- `scope`: directories, crates, or packages to review. Default: entire repository, weighted toward active churn and core data flows.
+- `focus`: optional emphasis such as "the API layer" or "GPU planning". Default: none.
+- `out`: Markdown report path. Default: `docs/architecture-review.md`.
+- `prior`: optional path to a prior report (`.md`, or legacy `.json`). Tags findings `(new)` or `(known)` and adds `## Since last review`.
 
 ## Review Doctrine
 
-Apply this doctrine across every phase and copy it into every subagent brief:
+Apply across every phase and include in every subagent brief:
 
-- **Focus**: high-leverage design improvements with maximum long-term payoff per hour invested. Prefer functional patterns (pure functions, explicit data flow, composition) unless the code clearly benefits from object-oriented design.
-- **Not a bug hunt or lint pass**: flag correctness issues only when they block architectural change or reveal systemic design flaws.
-- **Read-only inspection**: NEVER modify, create, or delete repository source files. Only write the final Markdown and JSON review artifacts in Phase 6.
-- **Evidence-based and specific**: cite only code you actually inspected, anchored to concrete files, modules, and tight line ranges. Quote 3 lines or fewer. If evidence is partial, lower confidence and state what is missing.
-- **Incremental fixes**: propose refactors that can land in steps; never propose "rewrite it all".
-- **Out of scope (do not report)**: style or formatting, minor naming, missing docs (unless they block understanding), appropriately inlined single-use code, test-coverage gaps (unless they prove untestable design), performance micro-optimizations without measured impact, and dead-code or hygiene cleanup.
-- **Severity**: `Critical` (architecture causes production risk or data-integrity issues; use sparingly), `High` (architectural debt blocking feature velocity or safe change), `Medium` (design friction slowing change without blocking), `Low` (limited-ROI improvement).
-- **Category**: choose exactly one per finding naming the ROOT of the problem, not the symptom: `Boundaries`, `Testability`, `Complexity`, `Duplication`, `Cohesion`, `Abstraction`, or `Crosscutting` (use `Crosscutting` only for a systemic problem genuinely spanning several categories with no single home).
-- **Type**: `task` (default for architectural refactors), `bug` (only when behavior is broken), or `chore` (structural cleanup).
+- **Deep modules over small files**: complexity comes from dependencies and obscurity and shows up as `change-amplification` (one change edits many places), `cognitive-load` (too many parts or rules to hold in mind), or `unknown-unknowns` (unclear what must change or which invariant holds). Judge by these symptoms, NEVER by arbitrary line limits. Keep long cohesive modules (parsers, lookup tables, hot numeric/GPU kernels) together.
+- **Better together vs. better apart**: keep code together when pieces share information, invariants, or control flow (avoid conjoined splits). Split only when each side hides distinct complexity behind a narrow interface.
+- **Delete or consolidate before splitting**: run the deletion test first — if a legacy branch, unused export, or pass-through layer has no real callers or removes complexity when deleted, propose deleting it (`Type: chore`). Next check consolidation: merge shallow or temporally split modules leaking the same format or state into one deep module.
+- **Design It Twice on major seams**: for every `Critical` or `High` boundary or interface redesign, compare at least one structurally distinct alternative (collapsing vs. extracting, pure functional core vs. port adapter) and record why the chosen fix wins on depth and locality.
+- **Read-only inspection**: NEVER modify source files, install missing tools, or run mutating `deslop-please` flags (`--update-allow`, `--prune-allow`, `--write-ir`). Write only the final report in Phase 6.
+- **Evidence, incrementality, clarity**: cite only inspected code with verified `path:start-end` ranges (quote <=3 lines); propose incremental steps, never full rewrites; write short active sentences with literal verbs and exact identifiers (do not expand standard acronyms like `API`, `DTO`, `SQL`, `FFI`).
+- **Out of scope**: formatting, minor naming, missing docs (unless hiding an architectural invariant), single-use inlined code, flat wire/config DTO or CLI-derive field counts, raw single-item `deslop-please` lints with no broader root cause, unmeasured micro-optimizations, and test-coverage gaps unrelated to untestable design.
+- **Severity**: `Critical` (active production risk, data corruption, or isolation failure; rare), `High` (systemic complexity blocking safe change), `Medium` (design friction slowing change), `Low` (real, bounded improvement).
+- **Category** (single ROOT cause): `Boundaries`, `Depth`, `Encapsulation`, `Complexity`, `Duplication`, `Testability`, or `Crosscutting` (only when genuinely spanning categories).
+- **Type**: `task` (refactor), `bug` (broken behavior), or `chore` (deletion or structural cleanup).
 
-### Artifact Language (ASD-STE100)
+## `deslop-please` Alignment
 
-Write all generated artifact prose (method notes, finding descriptions, fixes, acceptance criteria, test plans, non-goals, agent notes, and summary) in ASD-STE100 Simplified Technical English:
+Apply on every run, even where `deslop-please` is absent. Two variants exist: the Rust workspace linter (`charlieyou/deslop-please`: 33 lints, `deslop-please.toml`, ratcheting `<= N` ceilings, `--strict-allow`) and the multi-language tree-sitter IR linter (`deterministic-machines/deslop-please`: 7 core lints including `time-in-test`, no `deslop-please.toml` or `--strict-allow`).
 
-- Use short, declarative sentences and active voice.
-- Give one instruction or condition in each sentence.
-- Use approved ASD-STE100 words when possible.
-- Keep code identifiers, file paths, command names, API names, and exact quotations unchanged.
-- If a necessary technical term is not approved terminology, define it at its first use.
-- Check every prose field for compliance before rendering the final artifacts.
+- **Input, not echo**: read `deslop-please.toml` and `.deslop-please.allow` when present and run read-only checks if installed. Synthesize violation clusters or high-ceiling allowlist groups into holistic first-principles redesigns instead of echoing individual lints.
+- **Honor settled policy**: treat `layers` (strictly downward: same-layer and upward deps fail), `[kernel]` hot-codegen paths, `opt-in` lints, and `consumers` (external callers) as ground truth. Reopen a `.deslop-please.allow` `# <reason>` or ADR (`docs/adr/`) only with concrete new evidence (bugs, drift, high churn, or retiring a whole cluster) and cite the entry.
+- **Fix-safety invariant**: NEVER propose a fix that introduces or worsens any lint below. Check `deslop-please.toml` for repo overrides and opt-in relaxations.
+- **Lint map (defaults; opt-in relaxations off unless set in `deslop-please.toml`)**:
+  - *Graph*: `module-cycle` (sibling cycles); `tangle` (circular item refs across >1 module or >7 items in one module — moving `impl` blocks or lifting to a parent file does not break it); `high-fan-out` (>15 sibling/foreign modules) and `god-hub` (fan-in and fan-out >=10, folded under `fold-god-hub`); `layer-violation` (same-layer or upward crate dep); `unused-dep`.
+  - *Encapsulation*: `field-leak` (outsiders mutating/borrowing/indexing/calling methods on fields of a stateful struct; value copies and plain-data reads pass; `plain-data`/`home-module` opt-in); `shared-mutable-bag` (non-guarding struct mutated from >=2 outside modules; `owned-locals`/`deserialized-records` opt-in); `shallow-module` (crate or parent with child modules exposing >7 working functions while hiding <= what it shows, with a list >7 — splitting a flat file into submodules activates it immediately); `scattered-impl` (inherent `impl`s in >=2 modules with >=1 outside home subtree, or >7 total modules incl. home); `feature-envy` (method using >=5 members of one foreign type, >2x own); `pass-through` (redundant public accessor, forwarder not hiding a private/narrower field or crossing `unsafe`, or unrestricted glob re-export of external/non-child/already-`pub` module; private-child `mod parts; pub use parts::*;` passes); `reexport-sprawl` (>15 `pub use`/`pub(...) use` declarations in one module plus restricted glob re-exports); opt-in `rename-getter` (zero-arg read-only getter adding no hiding, or any private-field getter under `all-private-fields`), `one-use-args` (single-caller param struct), `inner-split` (`run` calling single-caller private `run_inner`), `redundant-reexport` (`pub use` alias of an already-public crate path).
+  - *Size (triage cues ONLY)*: `wide-type` (>15 working functions shown to outsiders, incl. same-module free functions taking that type as first param); `wide-module` (>15 exposed leaf free functions); `wide-struct` (>15 non-marker fields; `Serialize`/`Deserialize` exempt by default; `clap-derives`/`passive-records` opt-in); `wide-enum` (>25 variants; `clap-derives` opt-in); `long-function` (>150 code lines or >30 branches; `[kernel]` overrides `most-lines`, NOT 30 branches); `wide-signature` (>7 params; opt-in `single-call-site` spares non-`pub` functions with 1 non-recursive call site); `positional-trap` (>=2 `bool`s, >=4 consecutive params of one exact primitive type, or opt-in `same-type-run`); `wide-directory` (>15 entries; fork skips `mod.rs` and skips test-only entries only when production code shares the dir; upstream counts all entries); `long-file` (>2,000 total lines incl. comments/tests by default; `[kernel]` overrides `most-file-lines`; `skip-test-modules`/`skip-generated` opt-in in fork).
+  - *Surface*: `unused-pub` (`pub` item in private crate with zero production AND zero test callers); `test-only-pub` (visibility widened solely for tests; check `[test-only-pub]` and `test-features`); `over-public` (wider than callers need); `single-impl-trait` (private-crate trait with 0–1 total workspace impls incl. `#[cfg(test)]`; exempts foreign-type extension traits and cross-crate seams implemented by a higher crate).
+  - *Hygiene & determinism*: `string-error` (any non-test/non-trait/non-extern `Result<_, String>` by default; `boundary-only`/`application-crates` opt-in); `duplicate-code` (identical normalized bodies; opt-in `simd` exempts in-crate SIMD helpers); `duplicate-struct` (>=4 identical fields); `time-in-test` (upstream: tests calling wall or monotonic clocks like `Instant::now`/`time.monotonic`/`performance.now` or sleeps outside fake-clock scopes like `tokio::time::pause`, `vi.useFakeTimers`, `freezegun`, `testing/synctest`).
 
-## Architectural Lenses
+## Four Orthogonal Lenses
 
-`smart` and `max` run all five lenses in parallel. `fast` combines them into three lenses (`boundaries`, `complexity-cohesion`, `testability-abstraction`).
+`smart` and `max` run all four in parallel; `fast` combines them into `depth-and-boundaries` and `complexity-and-testability`.
 
-- **`boundaries` — Boundaries & dependency direction**: circular dependencies across layers or wrong-way dependencies; UI/API/CLI code reaching into persistence or infrastructure details; domain logic scattered across `utils/` or unrelated modules; configuration scattered across multiple locations; tight coupling to external services that makes core logic hard to test. To claim a boundary violation, you MUST identify BOTH sides of the boundary.
-- **`testability` — Testability & change isolation**: hidden global state, time, randomness, or I/O buried in core logic; heavy constructors or framework setup required just to test logic; coupling that makes unit tests impossible without integration scaffolding; dependencies taken implicitly via globals or singletons instead of passed explicitly.
-- **`complexity` — Complexity & duplication hotspots**: functions with complex branching or deep nesting (target cyclomatic complexity >= 15 or length >= 80 lines); copy-pasted logic across modules that should be shared; one-off helpers duplicated across files. Validate reachability: skip dead code and flag hotspots only on real execution paths.
-- **`cohesion` — Size & cohesion**: files that mix I/O, business rules, and formatting (target: flag files > 500 LOC); god files or classes with too many responsibilities; classes that are only bags of functions (prefer a module of pure functions). For any oversized core-path file, either flag it or explicitly justify why it is cohesive enough to keep.
-- **`abstraction` — Abstraction fitness**: over-abstracted layers adding indirection without value (YAGNI); under-abstracted logic where similar flows diverge unnecessarily; leaky abstractions forcing callers to know internal details.
+- **`depth-and-hiding` — Module depth, information hiding & consolidation**: shallow modules, pass-through methods/variables, multi-hop DTO re-lowering, barrel facades; semantic information leakage (shared wire/file/DB formats or protocols) and temporal decomposition; overexposure, special-general mixtures, conjoined splits; high-ceiling allowlist encapsulation clusters; dead or legacy subsystems to delete.
+- **`boundaries-and-layers` — Layering, dependency direction & coupling**: wrong-way or same-layer deps violating `layers`; different-layer/same-abstraction violations; build/filesystem aliases bypassing package seams; UI/HTTP/CLI handlers running raw SQL or touching storage internals; infra/deploy code embedded in core servers; cross-package/cross-language cycles and tangles; hand-mirrored contracts across languages; god hubs. Name BOTH sides of every boundary violation.
+- **`complexity-and-invariants` — Complexity pull-down, errors, state & duplication**: complexity pushed upward onto callers (locks, retries, leases, scrubbing, checkpoints, config defaults); errors and special cases not defined out of existence (stringly-typed boundary errors, sentinels, exception proliferation); implicit state machines (coupled `bool`/`Option`/timer/async handles mutated across sites); diverging semantic duplication across backends/stores; tangled active routines.
+- **`testability-and-seams` — Testability, determinism & seam placement**: ambient globals (`process.env`, `std::env::var`, process-wide `OnceLock`/singletons), real clocks/sleeps, randomness, I/O, or concrete FFI/GPU builds inside core logic; tests guessing timing (`time-in-test`), mutating env, or resetting modules; test-only visibility (`test-only-pub`); hypothetical one-production-adapter mock traits where a pure functional core (inputs and timestamps in, values or effects out) or a seam at a true I/O boundary is deeper.
 
 ## Pipeline
 
-Subagents do not see this skill or your conversation. Include the Review Doctrine, Artifact Language rules, `scope`, optional `focus`, and the phase's instructions and required JSON fields in every subagent brief. If your environment has no subagent tool, execute each lens and verification pass sequentially with the same discipline.
+Subagents start fresh and cannot see this skill. Put Doctrine, `deslop-please` rules and relevant mechanics, `scope`, `focus`, and required fields directly inside each brief (never write "see above"). Tell parallel subagents what sibling lenses own and forbid Phase 2 and Phase 5 subagents from spawning nested subagents. Without subagents, run each pass sequentially.
 
 ### Phase 1: Map (Scout)
 
-Run one read-only scout subagent to build the system map once so finders do not repeat discovery. Do not report findings in this phase.
+Run one read-only scout once; report no findings.
 
-- **Measure, do not estimate**: check which analysis tools are already installed (`command -v ...`) and run only what exists against `scope` (read-only commands only): `tokei` or `cloc` (fallback: `wc -l` over source files) for LOC per file; `lizard` (fallback: `rg` heuristics) for function length and cyclomatic complexity; `jscpd` for duplication; `grimp` (Python), `madge` (JS/TS), `cargo-modules` or `cargo tree` (Rust), or `go list` (Go) for dependency cycles. NEVER install missing tools; record missing tools under `assumptions`.
-- Return a structured system map with five fields: `entryPoints` (mains, CLI commands, HTTP handlers, composition roots), `coreModules` (`[{name, path, responsibility}]`), `dataFlows` (`origin -> transport -> consumption`), `hotspots` (top ~5 files by measured LOC and top ~5 functions by measured complexity/length, calling out any file > 500 LOC or function > 80 lines with measured numbers and the tool used, or stating explicitly if estimated), and `assumptions`.
+- **Ground truth**: read `deslop-please.toml`, `.deslop-please.allow`, `AGENTS.md`, `INVARIANTS.md`, `GLOSSARY.md`, `docs/adr/`, `docs/formal/`, and verification scripts (`verification/`, `scripts/deslop*.sh`, `scripts/check_structure*`). Extract `layers`, `[kernel]`, `opt-in`, `consumers`, allowlist clusters, and settled rationales.
+- **Installed read-only measurements** (`command -v ...`; log missing tools in `Assumptions`):
+  - `deslop-please`: run `deslop-please --help` first to identify fork vs. upstream (and read any `scripts/deslop*.sh` before running it). Pass `--allow .deslop-please.allow` when an allowlist exists (bare `deslop-please` ignores it); scope only by crate/module name, never a directory path; NEVER pass `--update-allow`, `--prune-allow`, or `--write-ir`.
+  - Git churn: check `git rev-parse --is-shallow-repository` (note shallow clones in `Assumptions`); run `git log --since="90 days ago" --name-only --pretty=format: -- <scope>` (or last 200 commits) for top churned files and co-changed pairs.
+  - Triage cues: run installed `tokei`/`cloc`/`wc -l`, `lizard`, `jscpd`, `grimp`, `madge`, `cargo tree`, or `go list` and state exact metric and tool (`wc -l` counts total lines, not non-test LOC).
+- **Path-coupled scripts**: list files/dirs (`verification/`, `docs/formal/`, `INVARIANTS.md`, `ops/`) that grep or parse literal source paths or symbol names.
+- Return: entry points, core modules (`name`, `path`, `responsibility`), data flows, `deslop-please` baseline (variant, status, paths, active errors, allowlist count, top clusters, key policies), churn/co-change hotspots, structural triage cues, and assumptions.
 
 ### Phase 2: Find (Parallel Lensed Finders)
 
-Launch one read-only finder subagent per lens in parallel. Pass the system map, `scope`, `focus`, Review Doctrine, Artifact Language rules, and that lens's checklist. Tell each finder to explore directly if the scout map is incomplete for its lens.
+Launch parallel read-only finders (`4` in `smart`/`max`, `2` in `fast`) with the map, one lens checklist, sibling-lens boundaries, Doctrine, and `deslop-please` rules. Finders inspect directly where the map is incomplete.
 
-Enforce this flagging bar in every finder brief:
-
-- The issue meaningfully impacts maintainability, scalability, or systemic correctness, is discrete and actionable, and its fix provides leverage across multiple areas.
-- Report one finding per distinct problem with tight line ranges (use multiple small anchors for cross-cutting issues). Put all file/line anchors in `files`, not in prose fields.
-- Before marking `High` or `Critical`, confirm the code is reachable on a meaningful path and the coupling or duplication is not intentional.
-- Returning an empty `findings` list is a strong claim asserting the finder inspected the relevant hotspots and core modules and found nothing high-leverage — never return empty to avoid work.
-- Required fields per raw finding: `title`, `severity`, `category`, `type`, `files` (`[{path, lines}]`), `whatsWrong` (1 sentence), `whyItMatters` (1–2 sentences), `fix` (1–3 sentences, concrete), `confidence` (`0..1`), and `sourceLens` (the lens key).
+- Every finding needs 1–3 Ousterhout symptoms backed by inspected code (plus churn/coupling when available), passes deletion/consolidation and `deslop-please` fix-safety checks, and pins one root cause to tight `path:start-end` anchors. Confirm `High`/`Critical` code is reachable and not a `[kernel]` or settled ADR/allowlist tradeoff. Never return empty to save work.
+- Fields: `title`, `severity`, `category`, `type`, `symptoms`, `deslopLints`, `files`, `whatsWrong` (1–2 sentences), `whyItMatters` (1–2 sentences), `fix` (1–3 concrete sentences), `confidence` (`High`/`Medium`/`Low`), `sourceLens`.
 
 ### Phase 3: Merge
 
-If Phase 2 produced 0 raw findings, skip deduplication; still run Phase 4 in `max` mode and still spot-check `prior` findings against the code when `prior` is set. If 0 findings remain after those checks, skip Phase 5 and go directly to Phase 6 to render the empty-findings artifact.
+If Phase 2 returns 0 findings, skip deduplication; still run Phase 4 in `max` mode and spot-check `prior` when set. If 0 candidates remain, write the empty report in Phase 6.
 
-Otherwise, reconcile all raw findings together in one pass (brief read-only code checks allowed only to resolve conflicts):
-
-1. **Deduplicate by root cause, not file overlap**: merge findings describing the same root problem across lenses or wording (for example, "duplicated retry logic in `http.js`/`queue.js`" + "copy-pasted backoff across `http.js` and `queue.js`"), and keep distinct roots in the same file separate (for example, "`server.js` mixes I/O and business rules" [`Cohesion`] vs "`server.js` routing reaches into the DB layer" [`Boundaries`]). Take prose from the best-evidenced, tightest-anchored member and take the union of unique `files` anchors across merged members.
-2. **Aggregate evidence**: raise `confidence` when multiple lenses independently surface the same issue, and record every contributing lens in `sourceLenses`. Calibrate `severity`, pick one root `category`, and rewrite `title` if needed to name the root cause.
-3. **Assign stable IDs without capping**: assign `F1`, `F2`, ... in descending severity order (`Critical` first). NEVER cap or truncate the list — keep every distinct root cause that survives deduplication.
-4. **Leverage edges (`unlocks`)**: list IDs of other findings that become substantially easier or only possible after this finding is fixed (for example, splitting a god file unlocks boundary and testability fixes inside it). Leave empty when no real dependency exists; do not invent edges.
-5. **Start here (`startHere`)**: pick the 3–5 findings a principal engineer would fix first, ordered by leverage (what each unlocks and how much future change it de-risks), not raw severity alone. A `Medium` god-file split that unlocks four other fixes beats an isolated `High`. Give one sentence per item naming what it unblocks.
-6. **Prior review delta (only when `prior` is set)**: read the prior artifact (prefer its `.json` sidecar if present, else the `.md` file). Set `priorStatus` to `"known"` if the same root cause appears in the prior artifact regardless of wording, or `"new"` otherwise. For prior findings absent from current raw findings, spot-check the cited code before adding their titles to `resolvedFromPrior` — if the root cause still exists in the code, keep it as a `"known"` finding instead of declaring it resolved.
+1. Deduplicate by **root cause** (keep distinct roots in one file separate). Take prose from the best-evidenced member; union `files`, `sourceLenses`, `symptoms`, and `deslopLints`.
+2. Raise confidence on multi-lens agreement; calibrate `severity`, pick one `category`, tighten `title`, and assign working IDs (`C1`, `C2`, ...) without round-number caps.
+3. **Prior delta (`prior` set)**: tag `(known)` if the root appeared in `prior`, else `(new)`. Spot-check absent prior findings in code before marking resolved; retain still-present ones as `(known)` with `Source: prior`.
 
 ### Phase 4: Cover (`max` Mode Only)
 
-Run one bounded completeness pass in `max` mode:
+1. Run one read-only completeness critic with the map and merged summaries (`id`, `title`, `category`, paths) to check high-churn areas, high-ceiling allowlist clusters, core flows, and missed consolidation/deletion opportunities; return <=3 gaps (`area`, `whySuspicious`, `suggestedLens`) or empty.
+2. If gaps exist, run one targeted read-only gap-finder on ONLY those areas (`sourceLens: gaps`) and merge into Phase 3 candidates.
 
-1. Launch a read-only completeness critic subagent with the system map and merged finding summaries (`id`, `title`, `category`, file paths). Have it check hotspots with no findings, core modules on main data flows absent from all findings, and conspicuously empty doctrine categories. The critic glances at each candidate area first and returns at most 3 gaps (`[{area, whySuspicious, suggestedLens}]`), or an empty list if coverage is complete.
-2. If gaps are returned, launch one targeted read-only gap-finder subagent investigating ONLY those areas under the same flagging bar (clean areas return nothing). Tag any resulting findings with `sourceLens: "gaps"` and re-merge them into the Phase 3 list, updating `unlocks`, `startHere`, and `resolvedFromPrior` if needed.
+### Phase 5: Adversarial Verify, Deslop-Check & Enrich
 
-### Phase 5: Verify and Enrich (Parallel Adversarial Verifiers)
+Launch parallel read-only verifiers: 1 candidate per subagent for <=8 candidates, else batches of 2–3 so each can run repo-wide `rg`. Include Doctrine, `deslop-please` constraints inline, and Phase 1's path-coupled script locations.
 
-Launch read-only verifier subagents in parallel to check every merged finding against the cited files and line ranges, and to enrich survivors. Use one finding per subagent when there are 8 or fewer findings; for larger sets, batch 2–4 findings per subagent so every cited range is still inspected closely.
+Run six checks per candidate:
 
-Each verifier has two jobs:
+1. **Line verification**: inspect cited ranges directly; replace stale ranges with verified `path:start-end` anchors (tag `(approximate)` only if unpinnable).
+2. **Adversarial refutation & deletion check**: treat candidates skeptically (0% refutation on a large set signals rubber-stamping). Refute (`isReal: false` + `refutationReason`) if: (a) wrong, unsupported, or speculative; (b) the split increases net complexity (conjoined splits, shallow wrappers, LOC-only splits); (c) it re-flags a settled ADR or `.deslop-please.allow` rationale without new evidence; or (d) it echoes one static `deslop-please` lint with no broader root. Overstated severity alone lowers severity instead of refuting. If `rg` proves dead/legacy code has no real callers, keep and reframe `Context`, `Fix`, `Type: chore`, and severity (`Medium`/`Low` unless actively harmful) to delete it.
+3. **`deslop-please` Compatibility Gate**: check `deslop-please.toml` and `.deslop-please.allow` against the brief's lint rules. Redesign any non-compliant fix (barrels, shallow submodules, trivial getters/forwarders, same-layer deps, test-only visibility, hypothetical mock traits), or refute if no complexity-reducing fix exists.
+4. **Caller & non-code blast-radius grep**: for every file move, split, visibility change, cache/global relocation, or signature change, run repo-wide `rg` (incl. `consumers`) for (a) ALL runtime callers, including remote, forwarded, or stateless paths without the primary state struct, and (b) ALL literal path/symbol refs in `verification/`, `scripts/`, `INVARIANTS.md`, `docs/formal/`, `ops/`, CI, and `deslop-please.toml`/`.deslop-please.allow`. Record matches in `Agent Notes` and `Test Plan`.
+5. **Design It Twice (`Critical`/`High` seam redesigns)**: compare >=1 distinct alternative and summarize in `Alternatives considered` (1–2 sentences) why the chosen fix wins on depth, locality, and `deslop-please` compliance.
+6. **Enrich survivors**: return updated `title`, `severity`, `category`, `type`, `files`, `Context`, `Fix` (2–4 sentences with exact symbols/targets), `Alternatives considered`, `Acceptance Criteria` (1–3 observable outcomes; no LOC/test-count proxies), `Test Plan` (1–2 concrete repo commands; no sleeps/retries), `Non-goals` (1–2 scope fences), and `Agent Notes`.
 
-1. **Verify** three angles directly against the cited code: correctness (does the code match the claim?), severity (is the level justified?), and reproducibility (is there a concrete scenario where this causes harm, or is it purely speculative?). Set `isReal: false` ONLY if the finding is incorrect, unsupported, wrong location, or purely speculative. An overstated severity level is NOT grounds to refute — keep `isReal: true` and set `calibratedSeverity`. Set `lineRefsAccurate: false` if any cited range is off and put the corrected location in `agentNotes`.
-2. **Enrich** every real finding (`isReal: true`) using real symbols, files, and test commands from the code just read:
-   - `refinedFix`: 2–4 sentences sharpening the fix; if the proposed fix misses a caller, hidden coupling, or duplicate copy, state what works instead.
-   - `acceptanceCriteria`: 1–3 checkable, observable outcomes true after the fix lands (for example, "`api/router.ts` no longer imports `db/pool.ts`" or "`parse_order` takes a config struct and all call sites are updated"). Avoid gameable proxy metrics such as LOC limits or test counts.
-   - `testPlan`: 1–2 bullets naming concrete commands or tests to run or write, referencing the repository's actual test setup.
-   - `nonGoals`: 1–2 bullets fencing off adjacent work that must not be pulled into this fix.
-   - `agentNotes`: gotchas for an implementing agent (hidden couplings, ordering constraints, corrected line refs), or `null` if none.
+Drop refuted candidates, apply ALL verifier updates, and record `checked`, `kept`, `refuted`, `severityAdjusted` (`checked == kept + refuted`). When `prior` is set and a `(known)` candidate is refuted because it no longer exists, add its title to `Resolved from prior review`.
 
-Drop refuted findings and apply `calibratedSeverity` from each verdict. When `prior` is set and a `priorStatus: "known"` finding is refuted because the underlying issue no longer exists in code, add its title to `resolvedFromPrior`.
+### Phase 6: Write and Verify Report
 
-### Phase 6: Write and Summarize
+1. Sort survivors by descending severity (`Critical`, `High`, `Medium`, `Low`) and assign contiguous IDs (`F1`, `F2`, ...).
+2. Build `Unlocks` edges over surviving `F*` IDs only (no self-edges, dangling IDs, or cycles) and `## Start here` with the 3–5 highest-leverage findings (by what each unblocks, retires in `.deslop-please.allow`, or de-risks on high-churn paths), one sentence each.
+3. Write the Markdown report to `out` (create parent dirs; write in parts if long so nothing truncates).
+4. Verify: run `rg '^### \[' <out>` (expect `kept` headings in non-increasing severity order, or 0 matches when `kept == 0`), confirm every `## Start here` and `**Unlocks**` ID appears in those headings, and confirm no source or temp files remain modified.
 
-Always generate both the Markdown report and JSON sidecar with `scripts/render_review.py` instead of writing them by hand. The script validates fields and enums, prunes refuted IDs from `startHere` and `unlocks`, sorts findings by severity, verifies Markdown and JSON finding counts match, and creates parent directories.
+End with a 2–4 sentence summary naming the report path, severity counts, verification counts (`kept`/`refuted`), and top bottlenecks.
 
-Run `python3 <skill-dir>/scripts/render_review.py --help` if you need the full input JSON schema. Pipe the assembled JSON payload on stdin (or pass `--input <path>`):
+## Report Format
 
-```bash
-python3 <skill-dir>/scripts/render_review.py --out docs/architecture-review.md <<'EOF'
-{ ... }
-EOF
+Omit `**deslop-please alignment**`, `**Unlocks**`, `**Alternatives considered**`, and `**Agent Notes**` when empty. With `prior`, place `## Since last review` (listing prior path, new/known counts, and `Resolved from prior review` titles) directly above `## Start here` (or above `## Findings` when `kept == 0`) and append ` (new)` or ` (known)` to each heading. When `kept == 0`, omit `## Start here` and write `### No High-Leverage Issues Found` under `## Findings`.
+
+```markdown
+<!-- review-type: architecture-review -->
+
+## Method
+- Scope: crates/ | Focus: none
+- Entry points: crates/server/src/main.rs
+- Core modules: server, domain, store
+- Primary data flows:
+  - HTTP request -> server handlers -> domain pricing -> store
+- `deslop-please` baseline: Rust workspace linter, status `ran`, 0 active errors, 14 allowlist entries (`deslop-please.toml`, `.deslop-please.allow`)
+  - Cluster: `field-leak domain::OrderState::*` (4 entries, ceiling sum 27); `opt-in`: `redundant-reexport`, `rename-getter`
+- Git churn hotspots:
+  - `crates/server/src/handlers.rs` (34 commits in 90d; 19 co-changes with `crates/store/src/lib.rs`)
+- Structural triage cues:
+  - `crates/server/src/handlers.rs` (2180 total lines per `wc -l`)
+- Lenses (mode smart): Module depth, information hiding & consolidation; Layering, dependency direction & coupling; Complexity pull-down, errors, state & duplication; Testability, determinism & seam placement
+- Verification: 5 checked, 2 kept, 3 refuted, 1 severity-adjusted
+- Assumptions:
+  - `lizard` not installed; `verification/check_routes.py` greps `crates/server/src/handlers.rs`
+
+## Start here
+1. **F1: HTTP handlers mutate OrderState fields and run raw SQL**: Pulls pricing and SQL behind narrow seams, retiring the `OrderState` `field-leak` cluster and unblocking F2.
+
+## Findings
+
+### [High] F1: HTTP handlers mutate OrderState fields and run raw SQL
+
+**Primary files**: `crates/server/src/handlers.rs:210-345`, `crates/server/src/handlers.rs:410-590`
+**Category**: Boundaries | **Type**: task | **Confidence**: High
+**Complexity symptoms**: change-amplification, unknown-unknowns
+**deslop-please alignment**: `field-leak`, `high-fan-out`
+**Source**: boundaries-and-layers, depth-and-hiding
+**Unlocks**: F2
+**Context**:
+- Handlers mix decoding, discount rules, direct `OrderState` writes, and raw SQL, coupling pricing edits to `crates/store/src/lib.rs` (19 co-changes) and blocking unit tests without HTTP and Postgres.
+
+**Fix**: Move `calculate_total` (`handlers.rs:210-345`) into pure `crates/domain/src/pricing.rs`, move `OrderState` mutations onto `OrderState` methods, and move SQL (`handlers.rs:410-590`) into `crates/store/src/orders.rs`. Update callers directly with no `pub use` re-exports.
+
+**Alternatives considered**: A single-backend `OrderRepository` trait adds a hypothetical seam; keeping `pricing` pure and calling concrete `Store` directly gives full unit testability without indirection.
+
+**Non-goals**:
+- Do not change HTTP routes or response schemas.
+
+**Acceptance Criteria**:
+- `crates/domain/src/pricing.rs` has zero HTTP/DB imports; `handlers.rs` has zero raw SQL or `OrderState` field writes.
+- `deslop-please --allow .deslop-please.allow --strict-allow` passes after pruning retired `OrderState` entries.
+
+**Test Plan**:
+- Run `cargo test --workspace`, `deslop-please --allow .deslop-please.allow --strict-allow`, and `python3 verification/check_routes.py`.
+
+**Agent Notes**: `handlers.rs:488` reads `TAX_RATE` inline (F2); `verification/check_routes.py` greps `handlers.rs` for `.route(`.
+
+### [Medium] F2: Pricing handlers read TAX_RATE from process environment inline
+
+**Primary files**: `crates/server/src/handlers.rs:480-510`
+**Category**: Testability | **Type**: task | **Confidence**: High
+**Complexity symptoms**: unknown-unknowns
+**Source**: testability-and-seams
+**Context**:
+- Handlers call `std::env::var("TAX_RATE")` inline instead of receiving startup config, forcing tests to serialize around global env mutations.
+
+**Fix**: Parse `TAX_RATE` into startup `Config` in `crates/server/src/main.rs` and pass `tax_rate` explicitly to `pricing::calculate_total`.
+
+**Non-goals**:
+- Do not redesign config loading or CLI flags.
+
+**Acceptance Criteria**:
+- `crates/domain/src/pricing.rs` and `crates/server/src/handlers.rs` contain zero `std::env::var` calls.
+
+**Test Plan**:
+- Run `cargo test -p domain -p server` concurrently with no env-var locks.
 ```
 
-Use `--validate-only` to check the payload before writing. If you wrote a temporary payload file, remove it after rendering succeeds.
+## Gotchas (Excuses That Fail Review)
 
-End with a 2–4 sentence strategic summary in ASD-STE100 Simplified Technical English naming the artifact paths, severity counts, and the main architectural patterns, bottlenecks, or risks.
-
-## Render Payload Example
-
-```json
-{
-  "mode": "smart",
-  "artifact": "docs/architecture-review.md",
-  "scope": "src/",
-  "focus": null,
-  "prior": null,
-  "map": {
-    "entryPoints": ["src/index.ts"],
-    "coreModules": [{"name": "server", "path": "src/server.ts", "responsibility": "HTTP routing and handlers"}],
-    "dataFlows": ["HTTP request -> router -> domain -> store"],
-    "hotspots": [{"path": "src/server.ts", "loc": 680, "kind": "file", "note": "680 LOC, per wc -l"}],
-    "assumptions": ["lizard not installed; function lengths checked with rg"]
-  },
-  "startHere": [{"id": "F1", "why": "Splits src/server.ts, which unblocks boundary cleanup in F2."}],
-  "resolvedFromPrior": [],
-  "findings": [
-    {
-      "id": "F1",
-      "title": "src/server.ts mixes HTTP transport, domain rules, and SQL queries",
-      "severity": "High",
-      "category": "Cohesion",
-      "type": "task",
-      "files": [{"path": "src/server.ts", "lines": "1-680"}],
-      "whatsWrong": "src/server.ts combines route parsing, pricing rules, and raw SQL queries in one 680-line module.",
-      "whyItMatters": "Changes to pricing rules require loading the HTTP server and database pool. This slows unit tests and raises regression risk.",
-      "fix": "Extract pure pricing functions into src/pricing.ts and SQL access into src/store.ts.",
-      "refinedFix": "Move calculateTotal and discount rules (lines 210-345) into a pure src/pricing.ts module, and move query builders (lines 410-590) into src/store.ts. Keep src/server.ts limited to request decoding, calling pricing, and writing responses.",
-      "sourceLenses": ["cohesion", "boundaries"],
-      "confidence": 0.9,
-      "unlocks": ["F2"],
-      "priorStatus": null,
-      "lineRefsAccurate": true,
-      "acceptanceCriteria": [
-        "src/pricing.ts has zero imports from HTTP or database modules.",
-        "src/server.ts delegates all SQL queries to src/store.ts."
-      ],
-      "testPlan": ["Run `npm test` and add pure unit tests for src/pricing.ts without starting the server."],
-      "nonGoals": ["Do not change HTTP route paths or response payload schemas."],
-      "agentNotes": "Route handler at line 488 reads process.env.TAX_RATE directly; pass tax rate as a parameter."
-    },
-    {
-      "id": "F2",
-      "title": "Route handlers read process.env directly during request pricing",
-      "severity": "Medium",
-      "category": "Testability",
-      "type": "task",
-      "files": [{"path": "src/server.ts", "lines": "480-510"}],
-      "whatsWrong": "Request handlers read process.env.TAX_RATE inline instead of receiving configuration at startup.",
-      "whyItMatters": "Tests must mutate global environment variables and cannot run pricing cases in parallel.",
-      "fix": "Load configuration once in src/index.ts and inject it into the pricing module.",
-      "refinedFix": "Parse TAX_RATE in src/index.ts into an immutable Config object and pass taxRate explicitly to calculateTotal.",
-      "sourceLenses": ["testability"],
-      "confidence": 0.85,
-      "unlocks": [],
-      "priorStatus": null,
-      "lineRefsAccurate": true,
-      "acceptanceCriteria": ["src/pricing.ts and request handlers contain zero process.env reads."],
-      "testPlan": ["Run `npm test` with parallel test execution enabled."],
-      "nonGoals": ["Do not redesign the configuration file format."],
-      "agentNotes": null
-    }
-  ]
-}
-```
-
-## Gotchas
-
-- **Hand-writing Markdown and JSON drops findings**: large finding lists truncate or drift between `.md` and `.json`. Always write both via `scripts/render_review.py`.
-- **Truncating to round numbers**: stopping at 20 or 25 findings hides valid architectural debt. Keep every distinct root cause that survives merge and verification.
-- **Merging by file overlap**: two findings in the same file often have different root causes (such as `Cohesion` vs `Boundaries`). Merge only when the root cause is the same.
-- **Refuting for overstated severity**: a real issue rated one tier too high stays `isReal: true` with a lower `calibratedSeverity`.
-- **Declaring prior findings resolved without checking code**: finders can miss an existing issue. Spot-check the cited files before adding any item to `resolvedFromPrior`.
-- **Skipping measurement tools or installing packages**: run whatever is already on `PATH` (`tokei`, `cloc`, `wc -l`, `lizard`, `jscpd`, `grimp`, `madge`, `cargo-modules`, `go list`) and log missing tools in `assumptions`. Never install tools during a read-only review.
-- **Omitting doctrine or ASD-STE100 from subagent briefs**: subagents start without this skill, so briefings that leave out the doctrine or language rules produce style nits and non-compliant prose.
+- **"This file is 700 LOC" / "Keep a re-export barrel"**: triggers `shallow-module`, `redundant-reexport`, `reexport-sprawl`, and `wide-directory`. Keep cohesive code together, or carve 2–3 deep submodules and update callers directly.
+- **"Add `items()`/`items_mut()` getters or wrap fields on a container"**: `items_mut()` still triggers `field-leak`, trivial read-only getters trigger `rename-getter`, and unhidden forwarders trigger `pass-through`. Move domain operations onto the owner or pass the narrow capability directly.
+- **"Add a trait to mock this internal helper"**: a one-production-adapter trait is a hypothetical seam (and triggers `single-impl-trait` with 0–1 total impls, or `test-only-pub` if visibility widens). Extract pure decision/transition functions taking explicit inputs and timestamps.
+- **"Bundle parameters into `RunArgs`" / "Split into `run_inner`"**: triggers `one-use-args` and `inner-split`. Keep single-call-site private parameters flat unless fixing a `positional-trap` or reusable domain concept.
