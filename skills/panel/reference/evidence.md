@@ -95,6 +95,11 @@ Changed:
 - With seven agents instead of three, a correct minority was suppressed more often and rescued less often (Pitre).
 - Models from one lab share somewhat more errors than models from different labs: error correlation was 0.53 within a family against 0.46 across families (Chen), and agreement when both are wrong was 0.066 higher for models from the same company (Kim, Correlated Errors).
 
+### Two effort levels, set by the slowest seat
+
+- In nine panels run from 3 to 10 December 2026 with Fable and Astra at `high` and Neon at `xhigh`, round 1 took a median of about 16 minutes for Fable, 9 for Astra and 22 for Neon. Neon took 2.1 to 4.4 times Astra's time in every panel and was the slowest seat in eight of the nine, at 1.2 to 2.8 times Fable's time, with 59 minutes on the longest. These times come from the panelists' own threads, measured from thread creation to the end of their first turn.
+- Since the coordinator waits for the slowest seat, `deep` raises Fable and Astra to `xhigh` to use time already spent waiting, and `standard` lowers Neon to `high` to shorten the wait. Neither level has been timed yet.
+
 ## When a panel is not worth running
 
 - Sequential, tool-heavy implementation work: every multi-agent variant scored below a single agent on SWE-bench Verified, by 2.1% to 14.9% on a 20-instance subset, and by 39% to 70% on sequential planning (Kim, Scaling Agent Systems ✓).

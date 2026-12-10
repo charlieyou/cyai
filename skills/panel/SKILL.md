@@ -63,19 +63,26 @@ Change the word limit when the question needs more room, and keep it the same fo
 
 ### 2. Seat the panel
 
-Create the three threads with `create_thread` in one turn. Give each the brief as its whole prompt, identical for all three, with intent `independent-review`, the seat's effort from the list below, and the title "Panel seat N: topic". Use the orb size the user named. When they named none, pass `a1.tiny` when the evidence is documents and data that panelists only read, and leave the orb size out when they must build or run the project.
+Create the three threads with `create_thread` in one turn. Give each the brief as its whole prompt, identical for all three, with intent `independent-review`, the seat's effort from the level you chose below, and the title "Panel seat N: topic". Use the orb size the user named. When they named none, pass `a1.tiny` when the evidence is documents and data that panelists only read, and leave the orb size out when they must build or run the project.
 
-Seats when the user names no models. A model in this list runs at the effort shown whenever it is seated, and any other model runs at `high`:
+Seats when the user names no models:
 
-- seat-1: `anthropic/claude-fable-5-2`, effort `high`
-- seat-2: `openai/gpt-6.2-astra`, effort `high`
-- seat-3: `google-vertex/gemini-4-neon`, effort `xhigh`
+- seat-1: `anthropic/claude-fable-5-2`
+- seat-2: `openai/gpt-6.2-astra`
+- seat-3: `google-vertex/gemini-4-neon`
+
+Choose one level for the whole panel; when the user names a level or an effort, use theirs. The panel waits for its slowest seat, and Gemini 4 Neon has been the slowest, so each level sets Neon's effort and gives the other two seats an effort that uses the time Neon takes anyway:
+
+- `deep`: all three at `xhigh`. Use it when panelists must build, run, or measure the project to check claims, or when the answer turns on a long chain of evidence, such as a proof, a concurrency argument, or numerical results. Round 1 can take up to an hour.
+- `standard`: all three at `high`. Use it for everything else, such as reviewing a document, a plan, or a design that panelists mainly read.
+
+A model seated in place of one of these runs at the effort of the seat it replaces, or at the highest effort it supports below that.
 
 Keep one seat per lab and keep the seats comparable in strength: a weaker model added to fill a seat can lower the result, and two models from one lab share more of their errors. When `create_thread` rejects a model key, or a thread ends in state `error` because its model is unavailable, call `list_agent_modes` and seat another model of comparable strength from the same lab, with the same brief. When that lab has none, run two seats. With one lab available, tell the user a panel is not possible.
 
 Panelists must be threads on other models. A `Task` subagent runs on your own model and adds no second opinion.
 
-Write each seat's model and thread ID to `$PANEL/roster.md`, then wait with `wait_for_threads` on all three, calling it again when it times out. Stop waiting for a seat one hour after you created its thread. A seat that has not settled by then is missing.
+Write the level, and each seat's model, effort, and thread ID, to `$PANEL/roster.md`, then wait with `wait_for_threads` on all three, calling it again when it times out. Stop waiting for a seat one hour after you created its thread. A seat that has not settled by then is missing.
 
 ### 3. Collect and blind
 
@@ -145,7 +152,7 @@ Then open `key.txt` and report to the user:
 - **Verified**: the claims it rests on, each with the check you ran.
 - **Split**: where round 1 disagreed, and for each point how it was settled or that it is still open.
 - **Unverified**: claims the answer uses that you could not check, and open proposals.
-- **Panel**: each seat's model with a link to its thread, any seat that was missing, whether the challenge round ran, and a link to the ledger.
+- **Panel**: the level, each seat's model and effort with a link to its thread, any seat that was missing, whether the challenge round ran, and a link to the ledger.
 
 When the user asked for the models to discuss or reach consensus, say in one sentence that the panelists did not exchange full answers, because that makes them agree without making them more accurate, and that this report is the consensus: what survived checking, and what is still disputed.
 
