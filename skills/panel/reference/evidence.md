@@ -98,7 +98,8 @@ Changed:
 ### Two effort levels, set by the slowest seat
 
 - In nine panels run from 3 to 10 December 2026 with Fable and Astra at `high` and Neon at `xhigh`, round 1 took a median of about 16 minutes for Fable, 9 for Astra and 22 for Neon. Neon took 2.1 to 4.4 times Astra's time in every panel and was the slowest seat in eight of the nine, at 1.2 to 2.8 times Fable's time, with 59 minutes on the longest. These times come from the panelists' own threads, measured from thread creation to the end of their first turn.
-- Since the coordinator waits for the slowest seat, `deep` raises Fable and Astra to `xhigh` to use time already spent waiting, and `standard` lowers Neon to `high` to shorten the wait. Neither level has been timed yet.
+- Published effort sweeps collected on 12 December 2026 (vendor charts and third-party write-ups, mostly single runs on 20 to 70 tasks, not checked against primary sources) show Fable's gains above `high` as uneven: about +4 points on one FrontierCode run at 2.1 times the cost, −1.5 on another, −0.6 on CursorBench, and a tie on the Artificial Analysis index. Fable at `xhigh` took about 1.8 times as long as at `high`, which would put it near 28 minutes against Neon's 22. Astra gained about 1 to 5 points from `high` to `xhigh` at about 1.3 times the cost, and `max` added little more on most charts.
+- Since the coordinator waits for the slowest seat, Neon's effort sets each level: `xhigh` in `deep` and `high` in `standard`. Fable runs one step below Neon so that it does not become the slowest seat, and Astra, the fastest seat, runs one step above Neon to use time already spent waiting. Neither level has been timed yet.
 
 ## When a panel is not worth running
 

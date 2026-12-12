@@ -71,10 +71,10 @@ Seats when the user names no models:
 - seat-2: `openai/gpt-6.3-astra`
 - seat-3: `google-vertex/gemini-4-neon`
 
-Choose one level for the whole panel; when the user names a level or an effort, use theirs. The panel waits for its slowest seat, and Gemini 4 Neon has been the slowest, so each level sets Neon's effort and gives the other two seats an effort that uses the time Neon takes anyway:
+Choose one level for the whole panel; when the user names a level or an effort, use theirs. The panel waits for its slowest seat, and Gemini 4 Neon has been the slowest, so each level sets Neon's effort, runs Fable one step lower so that it finishes before Neon, and runs Astra, the fastest seat, one step higher:
 
-- `deep`: all three at `xhigh`. Use it when panelists must build, run, or measure the project to check claims, or when the answer turns on a long chain of evidence, such as a proof, a concurrency argument, or numerical results. Round 1 can take up to an hour.
-- `standard`: all three at `high`. Use it for everything else, such as reviewing a document, a plan, or a design that panelists mainly read.
+- `deep`: Fable at `high`, Astra at `max`, Neon at `xhigh`. Use it when panelists must build, run, or measure the project to check claims, or when the answer turns on a long chain of evidence, such as a proof, a concurrency argument, or numerical results. Round 1 can take up to an hour.
+- `standard`: Fable at `medium`, Astra at `xhigh`, Neon at `high`. Use it for everything else, such as reviewing a document, a plan, or a design that panelists mainly read.
 
 A model seated in place of one of these runs at the effort of the seat it replaces, or at the highest effort it supports below that.
 
