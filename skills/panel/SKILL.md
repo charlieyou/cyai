@@ -68,7 +68,7 @@ Create the three threads with `create_thread` in one turn. Give each the brief a
 Seats when the user names no models:
 
 - seat-1: `anthropic/claude-fable-5-2`
-- seat-2: `openai/gpt-6.2-astra`
+- seat-2: `openai/gpt-6.3-astra`
 - seat-3: `google-vertex/gemini-4-neon`
 
 Choose one level for the whole panel; when the user names a level or an effort, use theirs. The panel waits for its slowest seat, and Gemini 4 Neon has been the slowest, so each level sets Neon's effort and gives the other two seats an effort that uses the time Neon takes anyway:
