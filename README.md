@@ -6,6 +6,13 @@ Skills, plugins and configuration for coding agents. `link-all.sh` installs them
 
 The sources behind a skill are listed here, so that the skill files hold only instructions.
 
+### driving-skydive
+
+These sources shaped how the skill and its scripts are written.
+
+- Anthropic, [Skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices). Fragile steps go in scripts that handle their own errors, and the description says what the skill does and when to use it.
+- OpenAI, [Build skills](https://developers.openai.com/codex/build-skills) and [Rethinking skills and prompts for GPT-6 Astra](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra). The description is short and front-loads its trigger, and deterministic shell work goes in `scripts/`.
+
 ### setting-up-learning-teams
 
 These sources changed what the skill says.
