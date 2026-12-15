@@ -86,8 +86,17 @@ on submit(ta, msg)
 		tell application "System Events" to set isFocused to focused of ta
 		if not isFocused then return "ERR: could not focus the Instructions field; nothing was submitted"
 		tell application "System Events" to keystroke msg
-		delay 0.3
-		if frontApp() is not "Skydive" or fieldText(ta) is not msg then return "ERR: the typed text did not land intact in the Instructions field; nothing was submitted"
+		-- Long instructions can take a moment to arrive in the field.
+		set landed to false
+		repeat 8 times
+			delay 0.25
+			if fieldText(ta) is msg then
+				set landed to true
+				exit repeat
+			end if
+		end repeat
+		if not landed then return "ERR: the typed text did not land intact in the Instructions field (" & (length of fieldText(ta)) & " of " & (length of msg) & " characters); nothing was submitted"
+		if frontApp() is not "Skydive" then return "ERR: another app came to the front while typing; nothing was submitted"
 	on error e
 		return "ERR: " & e & "; nothing was submitted"
 	end try

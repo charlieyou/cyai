@@ -12,14 +12,15 @@ usage: skydive.sh <command> [args]
   read                           Print all text Skydive shows on screen, one line per text:
                                  x<TAB>y<TAB>text (screen points, text center), top to bottom.
   send [--timeout SECONDS] [--no-wait] [--] "<instruction>"
-                                 Submit an instruction, then wait until Skydive's new on-screen
-                                 text stops changing and print only that new text (read format).
-                                 Default timeout 90s.
+                                 Submit an instruction, wait until Skydive marks the task done
+                                 in its task database, and print only the new on-screen text
+                                 (read format). Default timeout 90s.
   capture DIR                    Save each on-screen Skydive window as DIR/skydive-<id>.png
                                  (Skydive's own windows only) and print the paths, to look at
                                  text that OCR misreads.
 
-Exit codes: 0 ok, 1 Skydive or permission problem, 2 usage error, 3 no settled reply before timeout.
+Exit codes: 0 ok, 1 Skydive or permission problem, 2 usage error, 3 task not finished before
+timeout, 4 Skydive ended the task in a state other than done.
 EOF
 }
 
@@ -86,6 +87,46 @@ new_lines() {
 		}' <(printf '%s\n' "$1") <(printf '%s\n' "$2")
 }
 
+# Skydive keeps each instruction as a row in its task database, with state "active" while it works
+# and "done" when it finishes. Only the request and state are plain text; replies are encrypted.
+tasks_db() {
+	ls -t "$HOME/Library/Application Support/com.openai.sky.dive/Tasks/"*/primary.sqlite3 2>/dev/null | head -1
+}
+
+task_query() {
+	sqlite3 -readonly -cmd ".timeout 2000" "$1" "$2" 2>/dev/null
+}
+
+# Waits for the first task newer than $2 to leave the "active" state, then prints the new on-screen
+# text. The row for the new task appears about a second after Return; until then the newest row is
+# the previous task, which is already done.
+wait_for_task() {
+	local db="$1" last_id="$2" timeout="$3" base="$4" msg="$5" start=$SECONDS state="" reading cur
+	while (( SECONDS - start < timeout )); do
+		sleep 1
+		pgrep -xq Skydive || die "Skydive quit while working on the instruction, which was already submitted"
+		state=$(task_query "$db" "select json_extract(cast(record as text), '\$.state') from tasks where id > $last_id order by id limit 1")
+		[[ -z "$state" || "$state" == active ]] && continue
+		# Skydive usually draws before it marks the task done; give the last drawing a moment.
+		sleep 1
+		reading=$(cmd_read 2>/dev/null) || reading=""
+		cur=$(new_lines "$base" "$reading" "$msg")
+		[[ -n "$cur" ]] && printf '%s\n' "$cur"
+		if [[ "$state" != done ]]; then
+			echo "skydive: Skydive ended the task with state '$state'" >&2
+			exit 4
+		fi
+		[[ -n "$cur" ]] || echo "skydive: task done, but Skydive drew no new text" >&2
+		return 0
+	done
+	if [[ -z "$state" ]]; then
+		echo "skydive: Skydive never recorded the task within ${timeout}s; check the pill with 'skydive.sh read' before sending again" >&2
+	else
+		echo "skydive: task still '$state' after ${timeout}s. Run 'skydive.sh read' to see its text so far." >&2
+	fi
+	exit 3
+}
+
 cmd_send() {
 	local msg="" have_msg=0 timeout=90 wait=1
 	while [[ $# -gt 0 ]]; do
@@ -100,12 +141,20 @@ cmd_send() {
 	[[ -n "$msg" ]] || usage_error "missing instruction"
 	[[ "$timeout" =~ ^[1-9][0-9]*$ ]] || usage_error "--timeout must be a positive whole number of seconds"
 
-	local base res
+	local base res db last_id=""
 	base=$(cmd_read) || exit 1
+	db=$(tasks_db)
+	[[ -n "$db" ]] && last_id=$(task_query "$db" "select coalesce(max(id), 0) from tasks")
 	res=$(osascript "$HERE/send-instruction.applescript" "$msg" 2>&1)
 	[[ "$res" == OK:* ]] || die "${res#ERR: }"
 	echo "skydive: ${res#OK: }" >&2
 	[[ $wait -eq 0 ]] && return 0
+
+	if [[ "$last_id" =~ ^[0-9]+$ ]]; then
+		wait_for_task "$db" "$last_id" "$timeout" "$base" "$msg"
+		return
+	fi
+	echo "skydive: cannot read Skydive's task database; waiting for the on-screen text to settle instead" >&2
 
 	local start=$SECONDS prev="" cur reading stable=0
 	while (( SECONDS - start < timeout )); do

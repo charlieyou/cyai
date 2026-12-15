@@ -18,14 +18,14 @@ Mistakes to avoid:
 
 ```bash
 bash <skill-dir>/scripts/skydive.sh status                                  # Skydive, field, and permission check
-bash <skill-dir>/scripts/skydive.sh send "<instruction>"                    # submit, wait, print only the new on-screen text
+bash <skill-dir>/scripts/skydive.sh send "<instruction>"                    # submit, wait for done, print only the new on-screen text
 bash <skill-dir>/scripts/skydive.sh send --timeout 180 -- "<instruction>"   # longer wait; -- allows text starting with -
 bash <skill-dir>/scripts/skydive.sh send --no-wait "<instruction>"          # submit only
 bash <skill-dir>/scripts/skydive.sh read                                    # print everything Skydive shows now
 bash <skill-dir>/scripts/skydive.sh capture <dir>                           # save Skydive's windows as PNGs to look at
 ```
 
-`send` and `read` print one line per piece of text: `x<TAB>y<TAB>text`, where x and y are the text's center in screen points from the top-left, sorted top to bottom. Exit codes: 0 success; 1 Skydive or permission problem, with a message that says what to do; 2 usage error, before anything is submitted; 3 the new text did not settle before `--timeout` (default 90 seconds), after printing the last new text seen. After exit 3, run `read` to look again.
+`send` and `read` print one line per piece of text: `x<TAB>y<TAB>text`, where x and y are the text's center in screen points from the top-left, sorted top to bottom. Exit codes: 0 Skydive finished the task (stderr says so when it drew no new text); 1 Skydive or permission problem, with a message that says what to do; 2 usage error, before anything is submitted; 3 the task did not finish before `--timeout` (default 90 seconds); 4 Skydive ended the task in a state other than done. After exit 3 or 4, run `read` to see what is on screen.
 
 `send` can run longer than its timeout, and the first run also compiles the OCR helper (about 30 seconds), so give the shell command a long enough timeout or run it in the background.
 
@@ -39,4 +39,5 @@ bash <skill-dir>/scripts/skydive.sh capture <dir>                           # sa
 - Writing: the script brings Skydive to the front, focuses the field through Accessibility, types the instruction with keystrokes, presses Return, and gives focus back to the previous app if Skydive is still in front. Return is the only way to submit; the pill has no send button. Setting the field's value through Accessibility does not work: the value reads back correctly, but Skydive keeps showing its placeholder and Return submits nothing. If submitting fails, the script clears its own text and the error says nothing was submitted. Any error after the `skydive: submitted` line on stderr means Skydive already has the instruction; do not send it again.
 - Reading: Skydive's reply text is not in the Accessibility tree and not in a readable file (its task history under `~/Library/Application Support/com.openai.sky.dive/Tasks/` is encrypted). The script captures each on-screen Skydive window with `screencapture -l` and runs Vision OCR on it, against both a white and a black background because the text color varies.
 - Old text stays on the overlay after a new reply, so `send` takes a reading before submitting and prints only text that is new or has moved more than 40 points. A reply identical to older text at the same place is not reported; use `read` and judge from the full screen.
-- Replies take 10 to 30 seconds and can appear piece by piece. `send` treats the reply as settled when three readings about 2 seconds apart show the same new text.
+- Completion: Skydive records each instruction in `~/Library/Application Support/com.openai.sky.dive/Tasks/<id>/primary.sqlite3`. Only the request and its state are plain text; the state is `active` while Skydive works and `done` when it finishes, usually 3 to 30 seconds later. `send` reads this database (read-only) to know when to read the screen. If the database cannot be read, `send` falls back to waiting until three readings 2 seconds apart show the same new text.
+- Skydive has no API, scripting dictionary, URL scheme, or Shortcuts actions, and turning on `AXEnhancedUserInterface` does not expose the reply text, so OCR is the only way to read replies.
