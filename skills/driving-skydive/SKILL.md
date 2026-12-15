@@ -25,7 +25,7 @@ bash <skill-dir>/scripts/skydive.sh read                                    # pr
 bash <skill-dir>/scripts/skydive.sh capture <dir>                           # save Skydive's windows as PNGs to look at
 ```
 
-`send` and `read` print one line per piece of text: `x<TAB>y<TAB>text`, where x and y are the text's center in screen points from the top-left, sorted top to bottom. Exit codes: 0 Skydive finished the task (stderr says so when it drew no new text); 1 Skydive or permission problem, with a message that says what to do; 2 usage error, before anything is submitted; 3 the task did not finish before `--timeout` (default 90 seconds); 4 Skydive ended the task in a state other than done. After exit 3 or 4, run `read` to see what is on screen.
+`send` and `read` print one line per piece of text: `x<TAB>y<TAB>text`, where x and y are the text's center in screen points from the top-left, sorted top to bottom. Points are the display's scaled size (the size of Skydive's full-screen overlay window, 2056 × 1329 on a 3456 × 2234 Retina display at a scaled setting), not its pixel resolution. Exit codes: 0 Skydive finished the task (stderr says so when it drew no new text); 1 Skydive or permission problem, with a message that says what to do; 2 usage error, before anything is submitted; 3 the task did not finish before `--timeout` (default 90 seconds); 4 Skydive ended the task in a state other than done. After exit 3 or 4, run `read` to see what is on screen.
 
 `send` can run longer than its timeout, and the first run also compiles the OCR helper (about 30 seconds), so give the shell command a long enough timeout or run it in the background.
 
