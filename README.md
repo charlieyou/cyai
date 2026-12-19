@@ -2,6 +2,15 @@
 
 Skills, plugins and configuration for coding agents. `link-all.sh` installs them into the user's agent directories.
 
+## Skills that run several agents
+
+Four skills start other agents. They differ in what those agents share, and each names its neighbors in its description.
+
+- `swarm`: workers that each take a slice of one question, or race on the same brief, finish within the turn, and return one report. It is part of the pstack pack in the user skills repository and is not in this repository.
+- `coordinating-worker-threads`: workers that each own separate paths of one task for hours or days, with a coordinator that nudges them and lands their commits.
+- `swarming-features`: takes a feature from request to landed code. It plans and reviews, then loads `coordinating-worker-threads` to build.
+- `hill-climbing`: threads that take turns on one solution to improve one score. It does not load `coordinating-worker-threads`, because it replaces a stalled thread where that skill nudges one.
+
 ## External references
 
 The sources behind a skill are listed here, so that the skill files hold only instructions.
@@ -12,6 +21,24 @@ These sources shaped how the skill and its scripts are written.
 
 - Anthropic, [Skill authoring best practices](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices). Fragile steps go in scripts that handle their own errors, and the description says what the skill does and when to use it.
 - OpenAI, [Build skills](https://developers.openai.com/codex/build-skills) and [Rethinking skills and prompts for GPT-6 Astra](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra). The description is short and front-loads its trigger, and deterministic shell work goes in `scripts/`.
+
+### hill-climbing
+
+These sources shaped the skill and its script.
+
+- Dan Robinson and Josu San Martin, [Swarm Scaling Laws](https://www.paradigm.xyz/writing/swarm-scaling-laws), Paradigm, and its [Appendix A](https://assets.ctfassets.net/vb2n37v5ldjn/17R604Slh0EQ3tAzam60Cc/4a535bbbb0e1d5fdaca81ee509733718/swarm-scaling-laws-appendix-a.pdf). Legs are short-lived and hand on only the best solution, relays share nothing else with each other, and cost is U-shaped in the number of relays. The post found that a skill of heuristics changed nothing and that a harness did, so the rules are in `scripts/climb.py` and the skill text covers only what the coordinator does.
+- Paradigm, [nanoclimb](https://github.com/paradigmxyz/nanoclimb) at `bd6ecb1`, licensed MIT or Apache-2.0. The leg prompt, the continuation message, the two-condition referee question with its certainty bar of 80, the three sizes of stretch target and how they tighten as waves stall, the unhinted first leg, and the stall count are adapted from its `runner.rs`, `referee.rs` and `plan.rs`.
+
+The MIT notice for the text adapted from nanoclimb is in `skills/hill-climbing/LICENSE-nanoclimb`.
+
+The script differs from nanoclimb where Amp does, and in three choices of its own:
+
+- A leg is an Amp thread in its own orb, so a new thread stands in for wiping the workspace and the agent's home directory. That orb is a clone of the repository, so unlike a nanoclimb worker a leg can read the repository's git history, its guidance files, and the other `climb/` branches on the remote.
+- The referee runs on a timer and not on context use, because a coordinator cannot read a thread's context size.
+- A leg delivers by pushing commits, and the script scores every commit it finds at each check-in. A nanoclimb worker asks for an official score and gets it back. A leg here gets nothing back, because the coordinator sends a running leg nothing.
+- A stretch target comes from a formula and not from a model call, so the script makes no model calls. A score with a limit needs `--bound` for that reason.
+- The climb stops after four waves in a row with no new best. nanoclimb leaves that to the budget.
+- A candidate is scored in a new checkout with its own temporary directory, which is deleted afterwards. The evaluator still runs the candidate's code as the coordinator's user, without a sandbox.
 
 ### setting-up-learning-teams
 
