@@ -1042,8 +1042,8 @@ def main():
     init.add_argument("--local", action="store_true",
                       help="legs are worktrees of this repository and push nothing")
     init.add_argument("--workers", type=int, default=1, help="relays to run in parallel (default: 1)")
-    init.add_argument("--model", default="anthropic/claude-opus-5-5",
-                      help="model every leg runs on (default: anthropic/claude-opus-5-5)")
+    init.add_argument("--model", default="anthropic/claude-opus-5-6",
+                      help="model every leg runs on (default: anthropic/claude-opus-5-6)")
     init.add_argument("--effort", help="reasoning effort for every leg (default: the model's own)")
     init.add_argument("--budget-usd", type=float, help="stop when the legs' recorded cost reaches this")
     init.add_argument("--max-legs", type=int,

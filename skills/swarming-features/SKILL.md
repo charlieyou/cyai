@@ -64,7 +64,7 @@ Sort a finding that is a choice between options under "Who decides". The plan is
 
 Load `coordinating-worker-threads` and follow it. This skill supplies the settings that skill would otherwise have you ask the user for. Write them into the schedule prompt with the source `skill default`:
 
-- Workers run on `anthropic/claude-opus-5-5` in orbs. Use a runner thread only for work that needs that machine, such as a GPU suite.
+- Workers run on `anthropic/claude-opus-5-6` in orbs. Use a runner thread only for work that needs that machine, such as a GPU suite.
 - Verified work lands on `feat/<slug>`, which you cut from the base SHA and push. This skill authorizes pushing that branch and the workers' branches. It does not authorize a push to `origin/main`.
 - Advance through every wave without asking between waves. Hold only the workers that wait for an open product decision.
 - The plan artifact's URL, the sentence "Before you end a turn on a question for the user, sort it under Who decides in `swarming-features`", and the sentence "After the last wave lands, load `swarming-features` and run its close-out". After a compaction the schedule prompt is the text you will act on.
