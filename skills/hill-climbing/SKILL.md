@@ -43,7 +43,8 @@ The examples below shorten this to `climb`. In an orb the state directory is `.a
 2. **Choose the submission.** These are the fewest files a leg needs to change, and each one is a `--keep` path. Each must be a single file: `init` refuses a directory, because a leg's scratch files inside it would pass to the next leg.
 3. **Choose the limits.** Use the user's budget as `--budget-usd`. `init` then also sets a limit on the number of legs and prints it. When the user gave no budget, pass `--max-legs` as five times the number of relays. Pass `--target` when they named a score to reach. Pass `--bound` whenever the score has a limit, such as 1 or 100 for a rate, or a proven minimum: stretch targets are computed from it, and without it a target can ask for a score that cannot exist.
 4. **Choose the number of relays.** Cost is U-shaped in the number of relays: more relays cost more on an easy target and less on a hard one, because a wider swarm draws more early designs and polishes the best of them. Use `--workers 1` by default. Use 4 when the user asks for a swarm, when the budget is above about $350, or when a climb with one relay ended as stalled. Use more than 4 only when the user asks. The $350 figure comes from one benchmark and a small sample, so say that when you report the choice.
-5. **Run `init`:**
+5. **Let the script rotate workers.** Each relay cycles through Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon. The first three relays start on different models, then each advances independently. Workers build and measure the project, so the default is the panel's `deep` level: Opus `xhigh`, Astra `max`, Neon `xhigh`. Pass `--level standard` when requested; only Opus changes, to `high`. If the user specifies a model or effort, omit `--level`: `--model` pins all legs to one model, and `--effort` overrides the effort. Neon caps `max` at `xhigh`. Never use `persistent` for Astra.
+6. **Run `init`:**
 
    ```bash
    climb init --slug <slug> --keep <file> --eval '<command>' --min --unit <unit> \
@@ -59,8 +60,10 @@ A request to run a climb authorizes pushing `climb/<slug>/...` branches, archivi
 For each slot that `climb status` lists after `start legs in slots`:
 
 1. Run `climb leg-start --slot <n>`. It prints the leg number, a title, the executor, the model, the effort, and the first prompt.
-2. Call `create_thread` with that prompt unchanged, the printed `title` and `model`, the printed `effort` unless it is `default`, and `intent: "parallel-work"`. For `executor: orb`, pass `executor: "orb"`. For `executor: runner`, pass `executor: "runner"`, the `runner_id` of the runner whose checkout holds the climb, and the printed worktree name as `worktree`.
+2. Call `create_thread` with that prompt unchanged, this leg's printed `title` and `model`, the printed `effort` unless it is `default`, and `intent: "parallel-work"`. For `executor: orb`, pass `executor: "orb"`. For `executor: runner`, pass `executor: "runner"`, the `runner_id` of the runner whose checkout holds the climb, and the printed worktree name as `worktree`.
 3. In your next tool call, run `climb leg-thread --leg <n> --thread <thread ID>`.
+
+If Amp rejects a model key before creating a thread, run `climb leg-end --leg <n> --reason unavailable` and follow `climb status`. This skips the model in all relays for the rest of the climb. Never substitute a model by hand: the script records the assignment before the thread starts.
 
 ## 3. Check in
 
@@ -71,12 +74,12 @@ On each run:
 1. Run `climb check`. It scores the commits that running legs delivered, promotes each new best, reads each leg's cost, and prints one line per running leg that ends with an action.
 2. For each leg, call `get_thread_status` on its thread, then go through these steps in order. Stop at the first step that ends the leg.
    1. Its line says `no thread recorded`: do what the line says, then go on to the next leg. `find_thread` with the query `parent:<your thread ID>` lists the threads you created, with their titles.
-   2. Its line says `end it with --reason <reason>`: end the leg with that reason.
-   3. The thread is in `error` and its `agentError` has no `retryAt`, or `executorStartup.status` is `failed`: end the leg with `--reason error`. An orb that failed to start can still report that it is working. A thread with a `retryAt` retries by itself, so leave it.
+   2. The thread failed to start because Amp confirms the project cannot use the model, with no `retryAt`: end the leg with `--reason unavailable` even if it has reached its time cap. A rejected launch does not count as an attempt.
+   3. Its line says `end it with --reason <reason>`: end the leg with that reason. Otherwise, if the thread is in `error` with no `retryAt` or `executorStartup.status` is `failed`, end the leg with `--reason error`. An orb that failed to start can still report that it is working. A thread with a `retryAt` retries by itself, so leave it.
    4. Its line says `ask the referee`: run `climb referee --leg <n>`, pass the question it prints to `read_thread` on the leg's thread with `context: "current"`, then pass the `VERDICT:` line of the answer to `climb verdict --leg <n> --line '<line>'`. When `verdict` prints `end it with --reason plateau`, end the leg. When it prints `leave it running`, or the answer has no `VERDICT:` line, go on to step 5.
    5. The thread is idle, or `awaitingUserInput` shows that it is waiting on a question: run `climb idle --leg <n>`. It prints either the fixed text to send with `send_thread_message`, or `end it with --reason idle`.
    6. Otherwise the leg is working. Leave it.
-3. To end a leg, first archive its thread with `update_thread({ thread, archived: true, stop_running_turn: true })`, then run `climb leg-end --leg <n> --reason <plateau|cap|idle|error|stop>`. Keep this order: `leg-end` scores the leg's commits a last time and deletes its branch, so a thread that is still running would lose work. With `--local` it also removes the leg's worktree and every file in it, so that the next leg cannot read them.
+3. To end a leg, first archive its thread with `update_thread({ thread, archived: true, stop_running_turn: true })`, then run `climb leg-end --leg <n> --reason <plateau|cap|idle|error|unavailable|stop>`. Keep this order: `leg-end` scores the leg's commits a last time and deletes its branch, so a thread that is still running would lose work. With `--local` it also removes the leg's worktree and every file in it, so that the next leg cannot read them.
 4. Run `climb status`, and start a leg in each slot it lists after `start legs in slots`, by the three steps of "Start legs".
 5. When the output has a `stop:` line, close out.
 
@@ -89,4 +92,4 @@ The budget counts the legs: for each, the Amp cost plus the list-price estimate 
 1. End every leg that is still running, with `--reason stop`.
 2. Run `climb close`. It deletes the superseded best branches and prints the result.
 3. Clear the check-in schedule with `clear_schedule`.
-4. Report to the user: the score against the baseline, the result branch (the base commit plus one commit that changes only the submission files), the legs run and how many found a new best, the cost of the legs, and why the climb stopped. Say which of these `climb.py` measured and which you did not verify, such as behavior that the evaluator does not check. Leave merging the branch to the user.
+4. Report to the user: the score against the baseline, the result branch (the base commit plus one commit that changes only the submission files), the model and effort of the winning leg if any, the legs run and how many found a new best, the cost of the legs, and why the climb stopped. Say which of these `climb.py` measured and which you did not verify, such as behavior that the evaluator does not check. Leave merging the branch to the user.

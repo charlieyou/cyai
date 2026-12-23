@@ -93,6 +93,13 @@ class Store:
             die(f"no climb in {self.dir}. Run `climb.py --state {self.dir} init ...` first.")
         self.plan = json.loads(self.plan_path.read_text()) if self.plan_path.exists() else None
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else None
+        # Upgrade old single-model climbs one file at a time: a save can stop between renames.
+        if self.plan and "roster" not in self.plan:
+            self.plan["roster"] = [{key: self.plan.pop(key) for key in ("model", "effort")}]
+        if self.state and len(self.plan["roster"]) == 1:
+            for leg in self.state["legs"].values():
+                if "model" not in leg:
+                    leg.update(self.plan["roster"][0])
 
     def save(self):
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -116,6 +123,10 @@ class Store:
 
     def ended(self):
         return [leg for leg in self.state["legs"].values() if leg["ended"]]
+
+    def available_workers(self):
+        unavailable = {leg["model"] for leg in self.ended() if leg["reason"] == "unavailable"}
+        return [worker for worker in self.plan["roster"] if worker["model"] not in unavailable]
 
 
 def better(plan, candidate, incumbent, margin=0.0):
@@ -487,7 +498,46 @@ def score_candidate(store, leg, commit, ident):
     store.save()
 
 
-# ---------------------------------------------------------------- targets and stops
+# ---------------------------------------------------------------- workers, targets and stops
+
+
+def worker_roster(args):
+    """Freeze the panel's model and effort pairs at init, before any legs start."""
+    if args.level and (args.model or args.effort):
+        die("omit --level when specifying --model or --effort.")
+    neon = "google-vertex/gemini-4-neon"
+    defaults = {
+        "anthropic/claude-opus-5-6": "high" if args.level == "standard" else "xhigh",
+        "openai/gpt-6.3-astra": "max",
+        neon: "xhigh",
+    }
+    if not args.model or args.model in defaults:
+        if args.effort not in (None, "low", "medium", "high", "xhigh", "max"):
+            die("panel workers use --effort low, medium, high, xhigh or max (xhigh on Neon).")
+    if args.model:
+        defaults = {args.model: None}
+    roster = []
+    for model, default in defaults.items():
+        effort = args.effort or default
+        if model == neon and effort == "max":
+            effort = "xhigh"
+        roster.append({"model": model, "effort": effort})
+    return roster
+
+
+def select_worker(store, slot, previous):
+    """Advance from this relay's last usable model, even if the roster shrank."""
+    roster = store.available_workers()
+    models = [worker["model"] for worker in roster]
+    for leg in reversed(previous):
+        if leg["model"] in models:
+            return roster[(models.index(leg["model"]) + 1) % len(roster)]
+
+    # Start a fresh relay on a lightly used model. Break ties in the opposite
+    # direction to select_tier so a lab isn't tied to one stretch target size.
+    running = [leg["model"] for leg in store.running()]
+    start = -slot % len(roster)
+    return min(roster[start:] + roster[:start], key=lambda worker: running.count(worker["model"]))
 
 
 def select_tier(slot, slot_wave, wave_stalls, parallel):
@@ -537,8 +587,8 @@ def min_leg_budget(plan):
 
 
 def counted(leg):
-    """Whether a leg counts as an attempt. One that ended in an error does not."""
-    return leg["reason"] != "error"
+    """A failed leg or a model that could not run does not use an attempt."""
+    return leg["reason"] not in ("error", "unavailable")
 
 
 def legs_left(store):
@@ -550,6 +600,8 @@ def error_streak(store):
     """Legs that ended in an error since the last leg that ended any other way."""
     streak = 0
     for leg in sorted(store.ended(), key=lambda item: (item["ended"], item["leg"]), reverse=True):
+        if leg["reason"] == "unavailable":
+            continue
         if leg["reason"] == "stop" and not leg["improved"]:
             continue  # ended because the climb had stopped, which says nothing about errors
         if leg["reason"] != "error":
@@ -560,6 +612,8 @@ def error_streak(store):
 
 def start_block(store):
     """Why no new leg may start although the climb has not stopped, or None."""
+    if not store.available_workers():
+        return "no worker models are available"
     if legs_left(store) == 0:
         return f"all {store.plan['max_legs']} legs have been started"
     left, needed = budget_left(store), min_leg_budget(store.plan)
@@ -691,6 +745,7 @@ def cmd_init(args):
     for name in ("budget_usd", "leg_usd", "leg_minutes"):
         if getattr(args, name) is not None and getattr(args, name) <= 0:
             die(f"--{name.replace('_', '-')} must be above 0.")
+    roster = worker_roster(args)
     # One leg cannot use more than the whole budget. Without this, a budget below the
     # amount a leg needs to start would be a climb in which no leg ever starts.
     leg_usd = args.leg_usd if args.budget_usd is None else min(args.leg_usd, args.budget_usd)
@@ -725,7 +780,7 @@ def cmd_init(args):
         "leg_usd": leg_usd, "leg_minutes": args.leg_minutes, "goal_score": args.target, "bound": args.bound,
         "samples": args.samples, "timeout": args.timeout, "hint_first": args.hint_first_leg,
         "max_stalled_waves": args.max_stalled_waves, "referee_after_min": args.referee_after_min,
-        "reset_certainty": args.reset_certainty, "model": args.model, "effort": args.effort,
+        "reset_certainty": args.reset_certainty, "roster": roster,
         "min_delta": 0.0, "baseline": None,
     }
     # The base commit is scored the way every candidate will be, each time in a new
@@ -762,6 +817,7 @@ def cmd_init(args):
     print(f"runs: {' '.join(fmt(s) for s in outcome['scores'])} (spread {fmt(noise)}); "
           f"a new best must win by more than {fmt(plan['min_delta'])}")
     print(f"one evaluation: {seconds:.1f}s in a new checkout")
+    print("workers: " + ", ".join(f"{w['model']} ({w['effort'] or 'default'})" for w in roster))
     budget = usd(args.budget_usd) if args.budget_usd is not None else "no dollar budget"
     note = " (set from the budget at one leg per $5, at least five per relay; pass --max-legs to change it)" if derived else ""
     print(f"limits: {budget}; at most {max_legs} legs{note}; "
@@ -787,13 +843,16 @@ def cmd_leg_start(args):
     number = state["next_leg"]
     incumbent = state["incumbent"]
     wave_stalls = state["pool_stalls"] // plan["workers"]
-    attempts = [leg for leg in store.ended() if counted(leg)]
-    slot_wave = 1 + sum(1 for leg in attempts if leg["slot"] == args.slot)
+    ended = store.ended()
+    previous = [leg for leg in ended if leg["slot"] == args.slot]
+    worker = select_worker(store, args.slot, previous)
+    slot_wave = 1 + sum(counted(leg) for leg in previous)
     # The first wave gets no target. A leg that ended in an error was not an attempt, so
     # its replacement is still part of the first wave.
-    hinted = plan["hint_first"] or bool(attempts) or incumbent["leg"] is not None
+    hinted = plan["hint_first"] or any(counted(leg) for leg in ended) or incumbent["leg"] is not None
     tier = select_tier(args.slot, slot_wave, wave_stalls, plan["workers"] > 1) if hinted else None
     leg = {
+        **worker,
         "leg": number, "slot": args.slot, "branch": branch_name(plan, "leg", number),
         "seed_branch": incumbent["branch"], "seed_commit": incumbent["commit"],
         "seed_score": incumbent["score"], "tier": tier,
@@ -805,12 +864,13 @@ def cmd_leg_start(args):
     state["legs"][str(number)] = leg
     state["next_leg"] = number + 1
     store.save()
-    store.log(event="leg-start", leg=number, slot=args.slot, seed=incumbent["branch"], tier=tier, target=leg["target"])
+    store.log(event="leg-start", leg=number, slot=args.slot, seed=incumbent["branch"], tier=tier,
+              target=leg["target"], **worker)
     executor = "orb" if plan["remote"] else f"runner, with worktree {worktree_name(plan, number)}"
     print(f"leg: {number}\nslot: {args.slot}\nbranch: {leg['branch']}\nseed: {incumbent['branch']} "
           f"({fmt(incumbent['score'])}{plan['unit']})\ntier: {tier or 'unhinted'}\n"
           f"target: {fmt(leg['target'])}\ntitle: {thread_title(plan, number)}\nexecutor: {executor}\n"
-          f"model: {plan['model']}\neffort: {plan['effort'] or 'default'}")
+          f"model: {leg['model']}\neffort: {leg['effort'] or 'default'}")
     print("--- first prompt for the new thread, to pass unchanged ---")
     print(leg_prompt(plan, leg), end="")
 
@@ -967,10 +1027,14 @@ def cmd_close(args):
         print(f"branch: {where} is the base commit {final['commit'][:12]}: no leg improved on it")
     else:
         print(f"branch: {where} at {final['commit'][:12]}: the base commit plus one commit that changes only {', '.join(plan['keep'])}")
-    improved = sum(1 for leg in state["legs"].values() if leg["improved"])
-    errored = sum(1 for leg in state["legs"].values() if not counted(leg))
-    print(f"legs: {len(state['legs'])} run, {improved} found a new best, {errored} ended in an error; "
-          f"cost of the legs {usd(spent(state))}")
+        winner = store.leg(final["leg"])
+        print(f"winning leg: {final['leg']} on {winner['model']} ({winner['effort'] or 'default'})")
+    legs = store.ended()
+    improved = sum(leg["improved"] for leg in legs)
+    errored = sum(leg["reason"] == "error" for leg in legs)
+    unavailable = sum(leg["reason"] == "unavailable" for leg in legs)
+    print(f"legs: {len(legs) - unavailable} run, {improved} found a new best, {errored} ended in an error; "
+          f"{unavailable} skipped for unavailable models; cost of the legs {usd(spent(state))}")
     print(f"stopped because: {stop_reason(store) or 'closed before a stop condition'}")
     print(f"history: {store.dir / 'history.jsonl'}")
 
@@ -998,6 +1062,7 @@ def report(store):
         else:
             action = f"leave it running (referee from {leg['referee_after_min']:.0f}m)"
         print(f"leg {leg['leg']} slot {leg['slot']} thread {leg['thread'] or '-'} age {age:.0f}m "
+              f"{leg['model']} ({leg['effort'] or 'default'}) "
               f"best {fmt(leg['best'])} evals {len(leg['evals'])} spent {usd(leg['usd'])}: {action}")
     budget = f" of {usd(plan['budget_usd'])}" if plan.get("budget_usd") is not None else ""
     used = plan["max_legs"] - legs_left(store)
@@ -1042,9 +1107,10 @@ def main():
     init.add_argument("--local", action="store_true",
                       help="legs are worktrees of this repository and push nothing")
     init.add_argument("--workers", type=int, default=1, help="relays to run in parallel (default: 1)")
-    init.add_argument("--model", default="anthropic/claude-opus-5-6",
-                      help="model every leg runs on (default: anthropic/claude-opus-5-6)")
-    init.add_argument("--effort", help="reasoning effort for every leg (default: the model's own)")
+    init.add_argument("--level", choices=("deep", "standard"),
+                      help="rotate through the panel's workers at this effort level (default: deep)")
+    init.add_argument("--model", help="pin every leg to one model instead of rotating (uses its default effort)")
+    init.add_argument("--effort", help="override worker effort instead of using --level (max becomes xhigh on Neon)")
     init.add_argument("--budget-usd", type=float, help="stop when the legs' recorded cost reaches this")
     init.add_argument("--max-legs", type=int,
                       help="stop after this many legs (default: five per relay, or one per $5 of budget if that is more)")
@@ -1085,7 +1151,8 @@ def main():
 
     end = commands.add_parser("leg-end", help="score a stopped leg's commits a last time, then delete its branch")
     end.add_argument("--leg", type=int, required=True)
-    end.add_argument("--reason", required=True, choices=["plateau", "cap", "idle", "error", "stop"])
+    end.add_argument("--reason", required=True, choices=["plateau", "cap", "idle", "error", "unavailable", "stop"],
+                     help="unavailable skips this model for the rest of the climb; use error for transient failures")
     end.set_defaults(run=cmd_leg_end)
 
     idle = commands.add_parser("idle", help="say what to do with a leg whose thread went idle")
