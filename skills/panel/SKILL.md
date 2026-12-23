@@ -74,7 +74,7 @@ Seats when the user names no models:
 Choose one level for the whole panel; when the user names a level or an effort, use theirs. Neon's highest effort is `xhigh`, and Astra's highest fixed effort is `max`; never give Astra `persistent`, which can run for a day:
 
 - `deep`: Opus at `xhigh`, Astra at `max`, Neon at `xhigh`. Use it when panelists must build, run, or measure the project to check claims, or when the answer turns on a long chain of evidence, such as a proof, a concurrency argument, or numerical results. Round 1 can take up to an hour.
-- `standard`: Opus at `high`, Astra at `max`, Neon at `xhigh`. Use it for everything else, such as reviewing a document, a plan, or a design that panelists mainly read.
+- `standard`: Opus at `high`, Astra at `xhigh`, Neon at `high`. Use it for everything else, such as reviewing a document, a plan, or a design that panelists mainly read.
 
 A model seated in place of one of these runs at the effort of the seat it replaces, or at the highest effort it supports below that.
 

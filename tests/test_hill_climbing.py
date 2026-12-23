@@ -46,11 +46,11 @@ class WorkerRotation(unittest.TestCase):
     def test_parallel_relays_advance_independently_even_after_an_error(self):
         self.init("--workers", "4", "--level", "standard")
         workers = [self.start(slot) for slot in range(4)]
-        self.assertEqual(workers, [(OPUS, "high"), (NEON, "xhigh"), (ASTRA, "max"), (OPUS, "high")])
+        self.assertEqual(workers, [(OPUS, "high"), (NEON, "high"), (ASTRA, "xhigh"), (OPUS, "high")])
         self.climb("leg-end", "--leg", "2", "--reason", "error")
         self.climb("leg-end", "--leg", "1", "--reason", "cap")
         self.assertEqual(self.start(1), (OPUS, "high"))
-        self.assertEqual(self.start(0), (ASTRA, "max"))
+        self.assertEqual(self.start(0), (ASTRA, "xhigh"))
 
     def test_unavailable_models_are_skipped_across_relays(self):
         self.init("--workers", "2")

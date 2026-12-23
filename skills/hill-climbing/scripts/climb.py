@@ -506,10 +506,11 @@ def worker_roster(args):
     if args.level and (args.model or args.effort):
         die("omit --level when specifying --model or --effort.")
     neon = "google-vertex/gemini-4-neon"
+    standard = args.level == "standard"
     defaults = {
-        "anthropic/claude-opus-5-6": "high" if args.level == "standard" else "xhigh",
-        "openai/gpt-6.3-astra": "max",
-        neon: "xhigh",
+        "anthropic/claude-opus-5-6": "high" if standard else "xhigh",
+        "openai/gpt-6.3-astra": "xhigh" if standard else "max",
+        neon: "high" if standard else "xhigh",
     }
     if not args.model or args.model in defaults:
         if args.effort not in (None, "low", "medium", "high", "xhigh", "max"):

@@ -101,6 +101,7 @@ Changed:
 - Published effort sweeps collected on 12 December 2026 (vendor charts and third-party write-ups, mostly single runs on 20 to 70 tasks, not checked against primary sources) show Fable's gains above `high` as uneven: about +4 points on one FrontierCode run at 2.1 times the cost, −1.5 on another, −0.6 on CursorBench, and a tie on the Artificial Analysis index. Fable at `xhigh` took about 1.8 times as long as at `high`, which would put it near 28 minutes against Neon's 22. Astra gained about 1 to 5 points from `high` to `xhigh` at about 1.3 times the cost, and `max` added little more on most charts.
 - The levels first ran Neon at `xhigh` in `deep` and `high` in `standard`, with Fable one step below Neon so that it would not become the slowest seat and Astra one step above it to use time already spent waiting.
 - Claude Opus 5.6 then took seat 1 from Fable, and every seat moved up one effort step where the model allows it: Opus to `xhigh` in `deep` and `high` in `standard`, Neon to `xhigh` in both, since `xhigh` is its highest effort, and Astra to `max` in both. Astra's step above `max` is `persistent`, which can work for up to 24 hours, longer than the one hour the coordinator waits for a seat. Opus 5.6 has the same five effort levels as Opus 5.5, but Anthropic says a level does not mean the same amount of thinking on each model. Neither level has been timed with Opus 5.6.
+- `standard` now runs every seat one step below `deep`: Opus at `high`, Astra at `xhigh`, Neon at `high`.
 
 ## When a panel is not worth running
 
