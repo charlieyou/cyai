@@ -39,6 +39,7 @@ The script differs from nanoclimb where Amp does, and in some choices of its own
 - A stretch target comes from a formula and not from a model call, so the script makes no model calls. A score with a limit needs `--bound` for that reason.
 - A climb is limited by hours, for the whole climb and for each leg, and not by dollars or a number of legs. It also stops after four waves in a row with no new best, which nanoclimb leaves to the budget.
 - The coordinator recommends the relays, both time limits and the models from the type of task, and starts only after the user confirms them. `init` has no defaults for the relays and the time limits for that reason.
+- The relays are a range that usually starts at 3, where nanoclimb defaults to 1. One relay is cheapest on an easy target, but a climb here is limited by time, and more relays reach a score sooner. The post tested 1, 4, 8, 16 and 32 relays on one benchmark, so 2 and 3 are estimates from its fitted cost law, which puts the cheapest number near 2 where one and four relays cost the same.
 - A candidate is scored in a new checkout with its own temporary directory, which is deleted afterwards. The evaluator still runs the candidate's code as the coordinator's user, without a sandbox.
 
 ### setting-up-learning-teams

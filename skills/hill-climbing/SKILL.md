@@ -49,13 +49,21 @@ The examples below shorten this to `climb`. In an orb the state directory is `.a
    - `--hint-first-leg` when the base is already optimized.
    - `--setup '<command>'` when a new checkout needs dependencies installed before the evaluator runs.
    - `--local` when legs run as worktrees of this checkout and push nothing.
-4. **Choose what to recommend for the four settings that the user decides:** the number of relays, the hours for the whole climb, the hours for one leg, and the models with their effort. Start from the first case that fits:
-   - The base is already optimized, a climb with one relay stalled, or the user asked for a swarm: 4 relays and 24 hours, with 4-hour legs when one evaluation takes a minute or more and 2-hour legs otherwise.
-   - One evaluation takes a minute or more: 1 relay, 24 hours, 4-hour legs. With evaluators this slow, legs have found new bests more than three hours in.
-   - The target is small or looks easy: 1 relay, 6 hours, 2-hour legs.
-   - Anything else: 1 relay, 12 hours, 2-hour legs.
+4. **Choose what to recommend for the four settings that the user decides:** the number of relays, the hours for the whole climb, the hours for one leg, and the models with their effort.
 
-   Then adjust. Recommend 1 relay when the score is a timing and the legs would share one machine or GPU, because their runs slow each other down. Recommend more than 4 relays only when the user asks. For the models, recommend the script's rotation through Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon at the panel's `deep` level: Opus `xhigh`, Astra `max`, Neon `xhigh`. The alternatives are `--level standard` (Opus `high`, Astra `xhigh`, Neon `high`), or, without `--level`, `--model` to pin every leg to one model and `--effort` to override the effort. Neon caps `max` at `xhigh`. Never use `persistent` for Astra.
+   Relays are a range, not a switch. More relays reach a given score sooner. They cost more in total on an easy target, and can cost less on a hard one. Start at 3 and move by the task:
+   - 1 when the target is small or looks easy. Also 1, whatever the target, when the score is a timing and the legs would share one machine or GPU, because their runs slow each other down.
+   - 2 to 3 for most tasks. Three relays start one leg on each of the three models.
+   - 4 to 6 when the base is already optimized, an earlier climb with fewer relays stalled, or the user asked for a swarm without giving a number.
+   - 8 to 16 only when the user wants the best possible score and accepts the cost.
+
+   Then lower the number when evaluations are slow. `climb.py` scores one candidate at a time for all relays together, so a 4-minute evaluation leaves room for about four candidates in each 15-minute check-in.
+
+   For the whole climb, recommend 24 hours with 4 or more relays or when one evaluation takes a minute or more, 6 hours when the target is small or looks easy, and 12 hours otherwise. When two of these fit, use the first.
+
+   For one leg, recommend 4 hours when one evaluation takes a minute or more, because legs with evaluators this slow have found new bests more than three hours in, and 2 hours otherwise.
+
+   For the models, recommend the script's rotation through Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon at the panel's `deep` level: Opus `xhigh`, Astra `max`, Neon `xhigh`. The alternatives are `--level standard` (Opus `high`, Astra `xhigh`, Neon `high`), or, without `--level`, `--model` to pin every leg to one model and `--effort` to override the effort. Neon caps `max` at `xhigh`. Never use `persistent` for Astra.
 5. **Ask the user to confirm, and end your turn.** Do this for every climb, also when the request already gave some values: show those values as the user's. Send one message with:
    - each of the four settings, with your recommendation and the reason it fits this task;
    - the evaluator command, what it measures, how long a run takes and how much the score varies, and, when you wrote it, that you will commit it on the local base branch;
