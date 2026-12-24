@@ -31,13 +31,14 @@ These sources shaped the skill and its script.
 
 The MIT notice for the text adapted from nanoclimb is in `skills/hill-climbing/LICENSE-nanoclimb`.
 
-The script differs from nanoclimb where Amp does, and in three choices of its own:
+The script differs from nanoclimb where Amp does, and in some choices of its own:
 
 - A leg is an Amp thread in its own orb, so a new thread stands in for wiping the workspace and the agent's home directory. That orb is a clone of the repository, so unlike a nanoclimb worker a leg can read the repository's git history, its guidance files, and the other `climb/` branches on the remote.
 - The referee runs on a timer and not on context use, because a coordinator cannot read a thread's context size.
 - A leg delivers by pushing commits, and the script scores every commit it finds at each check-in. A nanoclimb worker asks for an official score and gets it back. A leg here gets nothing back, because the coordinator sends a running leg nothing.
 - A stretch target comes from a formula and not from a model call, so the script makes no model calls. A score with a limit needs `--bound` for that reason.
-- The climb stops after four waves in a row with no new best. nanoclimb leaves that to the budget.
+- A climb is limited by hours, for the whole climb and for each leg, and not by dollars or a number of legs. It also stops after four waves in a row with no new best, which nanoclimb leaves to the budget.
+- The coordinator recommends the relays, both time limits and the models from the type of task, and starts only after the user confirms them. `init` has no defaults for the relays and the time limits for that reason.
 - A candidate is scored in a new checkout with its own temporary directory, which is deleted afterwards. The evaluator still runs the candidate's code as the coordinator's user, without a sandbox.
 
 ### setting-up-learning-teams

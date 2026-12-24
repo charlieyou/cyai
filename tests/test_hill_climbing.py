@@ -1,7 +1,9 @@
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 
@@ -11,7 +13,7 @@ ASTRA = "openai/gpt-6.3-astra"
 NEON = "google-vertex/gemini-4-neon"
 
 
-class WorkerRotation(unittest.TestCase):
+class Climb(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -26,9 +28,18 @@ class WorkerRotation(unittest.TestCase):
         return subprocess.check_output([sys.executable, CLIMB, "--state", "state", *args],
                                        cwd=self.repo, text=True)
 
-    def init(self, *args, max_legs=12):
+    def init(self, *args, workers=1):
         self.climb("init", "--local", "--slug", "test", "--keep", "score", "--min", "--eval", "cat score",
-                   "--baseline-runs", "1", "--max-legs", str(max_legs), *args, "Minimize the score")
+                   "--workers", str(workers), "--hours", "12", "--leg-hours", "2", *args, "Minimize the score")
+
+    def age(self, hours):
+        """Move the start of the climb and of its legs into the past."""
+        path = self.repo / "state/state.json"
+        state = json.loads(path.read_text())
+        for item in (state, *state["legs"].values()):
+            started = datetime.strptime(item["started"], "%Y-%m-%dT%H:%M:%SZ") - timedelta(hours=hours)
+            item["started"] = started.strftime("%Y-%m-%dT%H:%M:%SZ")
+        path.write_text(json.dumps(state))
 
     def start(self, slot=0):
         output = self.climb("leg-start", "--slot", str(slot))
@@ -44,7 +55,7 @@ class WorkerRotation(unittest.TestCase):
             self.climb("leg-end", "--leg", str(leg), "--reason", "plateau")
 
     def test_parallel_relays_advance_independently_even_after_an_error(self):
-        self.init("--workers", "4", "--level", "standard")
+        self.init("--level", "standard", workers=4)
         workers = [self.start(slot) for slot in range(4)]
         self.assertEqual(workers, [(OPUS, "high"), (NEON, "high"), (ASTRA, "xhigh"), (OPUS, "high")])
         self.climb("leg-end", "--leg", "2", "--reason", "error")
@@ -53,7 +64,7 @@ class WorkerRotation(unittest.TestCase):
         self.assertEqual(self.start(0), (ASTRA, "xhigh"))
 
     def test_unavailable_models_are_skipped_across_relays(self):
-        self.init("--workers", "2")
+        self.init(workers=2)
         self.assertEqual(self.start(0), (OPUS, "xhigh"))
         self.assertEqual(self.start(1), (NEON, "xhigh"))
         self.climb("leg-end", "--leg", "2", "--reason", "unavailable")
@@ -64,7 +75,7 @@ class WorkerRotation(unittest.TestCase):
         self.assertEqual(self.start(1), (OPUS, "xhigh"))
 
     def test_delayed_rejection_keeps_each_relay_rotating(self):
-        self.init("--workers", "4")
+        self.init(workers=4)
         for slot in range(4):
             self.start(slot)
         for leg, reason in enumerate(["cap", "unavailable", "cap", "cap"], 1):
@@ -72,8 +83,31 @@ class WorkerRotation(unittest.TestCase):
         replacements = [self.start(slot)[0] for slot in range(4)]
         self.assertEqual(replacements, [ASTRA, OPUS, OPUS, ASTRA])
 
-    def test_rejected_launches_do_not_use_the_attempt_budget(self):
-        self.init(max_legs=1)
+    def test_a_leg_ends_at_its_own_time_limit_and_the_climb_goes_on(self):
+        self.init()
+        self.start()
+        self.climb("leg-thread", "--leg", "1", "--thread", "T-1")
+        self.age(1.9)
+        self.assertIn("ask the referee", self.climb("status"))
+        self.age(0.2)
+        self.assertIn("end it with --reason cap", self.climb("status"))
+        self.assertIn("start legs in slots: 0", self.climb("leg-end", "--leg", "1", "--reason", "cap"))
+
+    def test_the_climb_stops_at_its_time_limit(self):
+        self.init(workers=2)
+        self.start(0)
+        self.climb("leg-thread", "--leg", "1", "--thread", "T-1")
+        self.age(11.9)
+        nearly_over = self.climb("status")
+        self.assertNotIn("stop:", nearly_over)
+        self.assertIn("start legs in slots: none", nearly_over)
+        self.age(0.2)
+        over = self.climb("status")
+        self.assertIn("end it with --reason stop", over)
+        self.assertIn("stop: time limit reached (12 hours)", over)
+
+    def test_the_climb_stops_when_every_model_is_unavailable(self):
+        self.init()
         self.assertEqual(self.start(0), (OPUS, "xhigh"))
         self.climb("leg-end", "--leg", "1", "--reason", "unavailable")
         self.assertEqual(self.start(0), (ASTRA, "max"))

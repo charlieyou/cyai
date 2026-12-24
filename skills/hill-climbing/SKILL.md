@@ -1,7 +1,7 @@
 ---
 name: hill-climbing
-description: "Improves one measurable score over hours with relays: short-lived agent threads that each start from the best verified solution with no other context, are stopped once a referee finds them tuning a single design, and hand only that solution to the next thread. Runs one relay or a swarm of relays, and a script scores every candidate in a clean checkout. Use when asked to hill climb, run a relay or an autoresearch loop, or keep optimizing a benchmark, cycle count, latency, size, or accuracy number against a budget (/hill-climbing, 'climb this'). Not for a single performance fix, work with no command that prints a score, building a feature (swarming-features), workers that land separate parts of one task (coordinating-worker-threads), or a one-off fan-out that returns one report (swarm)."
-argument-hint: "<what to optimize, the command that scores it, the budget>"
+description: "Improves one measurable score over hours with relays: short-lived agent threads that each start from the best verified solution with no other context, are stopped once a referee finds them tuning a single design, and hand only that solution to the next thread. Runs one relay or a swarm of relays, and a script scores every candidate in a clean checkout. Use when asked to hill climb, run a relay or an autoresearch loop, or keep optimizing a benchmark, cycle count, latency, size, or accuracy number for hours (/hill-climbing, 'climb this'). Not for a single performance fix, work with no command that prints a score, building a feature (swarming-features), workers that land separate parts of one task (coordinating-worker-threads), or a one-off fan-out that returns one report (swarm)."
+argument-hint: "<what to optimize, the command that scores it, any time limit>"
 ---
 
 # Hill climbing
@@ -39,21 +39,41 @@ The examples below shorten this to `climb`. In an orb the state directory is `.a
 
 ## 1. Set up
 
-1. **Find or write the evaluator.** It is one command, run from the repository root, that exits 0 only for a valid solution and prints the score on standard output as `SCORE=<number>`, as a JSON object on one line with a `score` field, or as a bare number on its last line. It must exit non-zero for an incorrect solution, because legs optimize whatever it rewards. When the repository has no such command, write one, commit it on the base branch, and tell the user what it measures.
+1. **Find or write the evaluator.** It is one command, run from the repository root, that exits 0 only for a valid solution and prints the score on standard output as `SCORE=<number>`, as a JSON object on one line with a `score` field, or as a bare number on its last line. It must exit non-zero for an incorrect solution, because legs optimize whatever it rewards. When the repository has no such command, write one, and commit it on the base branch only after the user approves the climb in step 5.
 2. **Choose the submission.** These are the fewest files a leg needs to change, and each one is a `--keep` path. Each must be a single file: `init` refuses a directory, because a leg's scratch files inside it would pass to the next leg.
-3. **Choose the limits.** Use the user's budget as `--budget-usd`. `init` then also sets a limit on the number of legs and prints it. When the user gave no budget, pass `--max-legs` as five times the number of relays. Pass `--target` when they named a score to reach. Pass `--bound` whenever the score has a limit, such as 1 or 100 for a rate, or a proven minimum: stretch targets are computed from it, and without it a target can ask for a score that cannot exist.
-4. **Choose the number of relays.** Cost is U-shaped in the number of relays: more relays cost more on an easy target and less on a hard one, because a wider swarm draws more early designs and polishes the best of them. Use `--workers 1` by default. Use 4 when the user asks for a swarm, when the budget is above about $350, or when a climb with one relay ended as stalled. Use more than 4 only when the user asks. The $350 figure comes from one benchmark and a small sample, so say that when you report the choice.
-5. **Let the script rotate workers.** Each relay cycles through Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon. The first three relays start on different models, then each advances independently. Workers build and measure the project, so the default is the panel's `deep` level: Opus `xhigh`, Astra `max`, Neon `xhigh`. Pass `--level standard` when requested: Opus `high`, Astra `xhigh`, Neon `high`. If the user specifies a model or effort, omit `--level`: `--model` pins all legs to one model, and `--effort` overrides the effort. Neon caps `max` at `xhigh`. Never use `persistent` for Astra.
+3. **Time the evaluator, and set the options that follow from the task.** Run it three times on the base commit and note how long a run takes and how much the score varies.
+   - `--timeout <seconds>`: several times one evaluator run or one `--setup` run, whichever is slower, and longer when runs wait for a shared machine or GPU. The default is 600.
+   - `--samples 3` when the score varies by more than 1% between runs.
+   - `--bound` whenever the score has a limit, such as 1 or 100 for a rate, or a proven minimum. Stretch targets are computed from it, and without it a target can ask for a score that cannot exist.
+   - `--target` when the user named a score to reach.
+   - `--hint-first-leg` when the base is already optimized.
+   - `--setup '<command>'` when a new checkout needs dependencies installed before the evaluator runs.
+   - `--local` when legs run as worktrees of this checkout and push nothing.
+4. **Choose what to recommend for the four settings that the user decides:** the number of relays, the hours for the whole climb, the hours for one leg, and the models with their effort. Start from the first case that fits:
+   - The base is already optimized, a climb with one relay stalled, or the user asked for a swarm: 4 relays and 24 hours, with 4-hour legs when one evaluation takes a minute or more and 2-hour legs otherwise.
+   - One evaluation takes a minute or more: 1 relay, 24 hours, 4-hour legs. With evaluators this slow, legs have found new bests more than three hours in.
+   - The target is small or looks easy: 1 relay, 6 hours, 2-hour legs.
+   - Anything else: 1 relay, 12 hours, 2-hour legs.
+
+   Then adjust. Recommend 1 relay when the score is a timing and the legs would share one machine or GPU, because their runs slow each other down. Recommend more than 4 relays only when the user asks. For the models, recommend the script's rotation through Claude Opus 5.6, GPT-6.3 Astra and Gemini 4 Neon at the panel's `deep` level: Opus `xhigh`, Astra `max`, Neon `xhigh`. The alternatives are `--level standard` (Opus `high`, Astra `xhigh`, Neon `high`), or, without `--level`, `--model` to pin every leg to one model and `--effort` to override the effort. Neon caps `max` at `xhigh`. Never use `persistent` for Astra.
+5. **Ask the user to confirm, and end your turn.** Do this for every climb, also when the request already gave some values: show those values as the user's. Send one message with:
+   - each of the four settings, with your recommendation and the reason it fits this task;
+   - the evaluator command, what it measures, how long a run takes and how much the score varies, and, when you wrote it, that you will commit it on the local base branch;
+   - the submission files, and the target and bound when set;
+   - that nothing caps what the legs cost except time, which is at most relays × hours of agent time, and that the climb ends earlier at the target or bound, after four waves of legs in a row with no new best, or after repeated errors;
+   - that the climb pushes `climb/<slug>/...` branches (with `--local`, it only creates them in this repository), archives its leg threads, and sets a check-in schedule on your thread.
+
+   When another thread asked for the climb, send it this message with `send_thread_message`, and ask it to put the settings to the user and to reply with the user's answer. An approval by an agent does not count. Run `init` only after the user approves. When the user changes some settings, use the changed values and go on without asking again.
 6. **Run `init`:**
 
    ```bash
    climb init --slug <slug> --keep <file> --eval '<command>' --min --unit <unit> \
-     --workers 1 --budget-usd <dollars> '<the task in one sentence>'
+     --workers <relays> --hours <hours> --leg-hours <hours> '<the task in one sentence>'
    ```
 
-   Use `--max` when higher is better, `--setup '<command>'` when a new checkout needs dependencies installed before the evaluator runs, `--hint-first-leg` when the base is already optimized, and `--local` when legs run as worktrees of this checkout and push nothing. `init` scores the base commit several times and publishes it as `climb/<slug>/best-0000`. Act on its warnings before starting legs: a score that varies between runs needs `--samples`, and an evaluation slower than five minutes is a reason to tell the user what the climb will cost in waiting.
+   Use `--max` when higher is better. `init` scores the base commit three times, publishes it as `climb/<slug>/best-0000`, and starts the clock for `--hours`. A new best must win by more than the spread of those three scores. When it warns that the score varies, close the climb and run `init` again with a new `--slug`, a new state directory and more `--samples`; this needs no new approval. If the warning comes back, tell the user the margin and go on.
 
-A request to run a climb authorizes pushing `climb/<slug>/...` branches, archiving leg threads, and one check-in schedule on your thread. It does not authorize pushing or merging to any other branch.
+The approval does not authorize pushing or merging to any branch outside `climb/<slug>/`. Commit a new evaluator on the local base branch and leave it unpushed there: legs get it from `best-0000`.
 
 ## 2. Start legs
 
@@ -71,10 +91,10 @@ Once the first legs are running, load `building-schedules` and set one recurring
 
 On each run:
 
-1. Run `climb check`. It scores the commits that running legs delivered, promotes each new best, reads each leg's cost, and prints one line per running leg that ends with an action.
+1. Run `climb check`. It scores the commits that running legs delivered, promotes each new best, and prints one line per running leg that ends with an action.
 2. For each leg, call `get_thread_status` on its thread, then go through these steps in order. Stop at the first step that ends the leg.
    1. Its line says `no thread recorded`: do what the line says, then go on to the next leg. `find_thread` with the query `parent:<your thread ID>` lists the threads you created, with their titles.
-   2. The thread failed to start because Amp confirms the project cannot use the model, with no `retryAt`: end the leg with `--reason unavailable` even if it has reached its time cap. A rejected launch does not count as an attempt.
+   2. The thread failed to start because Amp confirms the project cannot use the model, with no `retryAt`: end the leg with `--reason unavailable` even if it has reached its time cap.
    3. Its line says `end it with --reason <reason>`: end the leg with that reason. Otherwise, if the thread is in `error` with no `retryAt` or `executorStartup.status` is `failed`, end the leg with `--reason error`. An orb that failed to start can still report that it is working. A thread with a `retryAt` retries by itself, so leave it.
    4. Its line says `ask the referee`: run `climb referee --leg <n>`, pass the question it prints to `read_thread` on the leg's thread with `context: "current"`, then pass the `VERDICT:` line of the answer to `climb verdict --leg <n> --line '<line>'`. When `verdict` prints `end it with --reason plateau`, end the leg. When it prints `leave it running`, or the answer has no `VERDICT:` line, go on to step 5.
    5. The thread is idle, or `awaitingUserInput` shows that it is waiting on a question: run `climb idle --leg <n>`. It prints either the fixed text to send with `send_thread_message`, or `end it with --reason idle`.
@@ -85,11 +105,11 @@ On each run:
 
 A running leg is not told about a new best. Legs that start later begin from it.
 
-The budget counts the legs: for each, the Amp cost plus the list-price estimate of inference that a provider bills directly, as `amp threads usage` reports them. It does not count your own thread or the referee questions. Threads on a subscription connection report no cost. `check` warns when that happens, and the climb is then limited by the leg limit and by the time cap on each leg, so tell the user that the dollar budget is not being enforced. When `check` cannot read a cost that you know from elsewhere, record it with `climb spend --leg <n> --usd <dollars>`.
+Time limits take effect only at a check-in, so a missed check-in lets legs run past them.
 
 ## 4. Close out
 
 1. End every leg that is still running, with `--reason stop`.
 2. Run `climb close`. It deletes the superseded best branches and prints the result.
 3. Clear the check-in schedule with `clear_schedule`.
-4. Report to the user: the score against the baseline, the result branch (the base commit plus one commit that changes only the submission files), the model and effort of the winning leg if any, the legs run and how many found a new best, the cost of the legs, and why the climb stopped. Say which of these `climb.py` measured and which you did not verify, such as behavior that the evaluator does not check. Leave merging the branch to the user.
+4. Report to the user: the score against the baseline, the result branch (the base commit plus one commit that changes only the submission files), the model and effort of the winning leg if any, the legs run and how many found a new best, how long the climb ran, and why the climb stopped. Say which of these `climb.py` measured and which you did not verify, such as behavior that the evaluator does not check. Leave merging the branch to the user.

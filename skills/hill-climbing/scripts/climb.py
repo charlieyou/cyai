@@ -2,7 +2,7 @@
 """Harness for the hill-climbing skill.
 
 It owns everything a leg must not influence: the frozen evaluator run, promotion of a
-new best, the text of each leg's first prompt, and the stall and budget counts.
+new best, the text of each leg's first prompt, and the stall count and time limits.
 
 Run it from the repository being optimized. State lives in --state DIR, which must be
 outside every leg's checkout. It never waits for input. Python 3.9+ on Linux or macOS,
@@ -32,7 +32,14 @@ from pathlib import Path
 # would pass a known bound, as a fraction of the gap that is left to the bound.
 TIER_FRACTION = {"tight": 0.02, "medium": 0.05, "bold": 0.09}
 TIER_GAP = {"tight": 0.25, "medium": 0.5, "bold": 0.75}
-MAX_HEADROOM_STEPS = 4
+# Runs of the base commit that measure how much the score varies between runs.
+BASELINE_RUNS = 3
+# Minutes a leg runs before its first referee check. Each stalled wave adds as many again.
+REFEREE_AFTER_MIN = 15
+# Certainty a RESET verdict needs before the leg is stopped.
+RESET_CERTAINTY = 80
+# Waves in a row with no new best before the climb stops.
+MAX_STALLED_WAVES = 4
 # Times an idle leg is told to continue before it must deliver a new candidate.
 MAX_IDLE_NUDGES = 2
 # Legs in a row that end in an error before the climb stops: every relay twice, and at
@@ -77,10 +84,6 @@ def fmt(score):
     return f"{score:.6f}".rstrip("0").rstrip(".")
 
 
-def usd(amount):
-    return f"${amount:,.2f}"
-
-
 # ---------------------------------------------------------------- state
 
 
@@ -93,13 +96,9 @@ class Store:
             die(f"no climb in {self.dir}. Run `climb.py --state {self.dir} init ...` first.")
         self.plan = json.loads(self.plan_path.read_text()) if self.plan_path.exists() else None
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else None
-        # Upgrade old single-model climbs one file at a time: a save can stop between renames.
-        if self.plan and "roster" not in self.plan:
-            self.plan["roster"] = [{key: self.plan.pop(key) for key in ("model", "effort")}]
-        if self.state and len(self.plan["roster"]) == 1:
-            for leg in self.state["legs"].values():
-                if "model" not in leg:
-                    leg.update(self.plan["roster"][0])
+        if self.plan and "hours" not in self.plan:
+            die(f"the climb in {self.dir} was started by an earlier climb.py, whose limits this version does not "
+                "have. Finish it with the version of the skill that started it.")
 
     def save(self):
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -325,55 +324,6 @@ def evaluate(plan, ref, promote=None):
         drop_checkout(scratch)
 
 
-def read_spend(thread):
-    """A thread's cost so far, or None when it cannot be read.
-
-    `amp threads usage` reports Amp credits and, separately, a list-price estimate of
-    inference that a provider bills directly. A leg that runs on the user's own provider
-    connection costs almost no credits, so the budget counts both.
-    """
-    return parse_spend(run_usage(thread))
-
-
-def parse_spend(report):
-    if report is None:
-        return None
-    amounts = re.findall(r"(?m)^Cost: \$([\d,]+(?:\.\d+)?)", report)[:1]
-    amounts += re.findall(r"estimated token list price of \$([\d,]+(?:\.\d+)?)", report)
-    if not amounts:
-        return None
-    return sum(float(amount.replace(",", "")) for amount in amounts)
-
-
-def run_usage(thread):
-    """The text `amp threads usage` prints for a thread, or None when it fails."""
-    try:
-        usage = subprocess.run(
-            ["amp", "threads", "usage", thread, "--details"], capture_output=True, text=True, timeout=60,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return usage.stdout if usage.returncode == 0 else None
-
-
-def refresh_spend(store, leg, force=False):
-    """Update a leg's recorded cost. Returns False when the cost could not be read.
-
-    Amp allows 60 usage reads an hour for the whole account, so a running leg is read
-    at most once every 10 minutes, and less often as the number of relays grows.
-    """
-    if not leg["thread"]:
-        return True
-    interval = max(10.0, 1.5 * store.plan["workers"])
-    if not force and leg.get("usd_at") and minutes_since(leg["usd_at"]) < interval:
-        return True
-    amount = read_spend(leg["thread"])
-    if amount is None:
-        return False
-    leg["usd"], leg["usd_at"] = max(leg["usd"], amount), stamp()
-    return True
-
-
 def submission_blobs(ref, paths):
     """The blob of each submission file at `ref`, or None when one is missing or is not a
     regular file. A directory is refused because it would carry a leg's scratch files into
@@ -572,29 +522,13 @@ def stretch_target(plan, best, tier):
     return target
 
 
-def spent(state):
-    return sum(leg["usd"] for leg in state["legs"].values())
-
-
-def budget_left(store):
-    budget = store.plan.get("budget_usd")
-    return math.inf if budget is None else budget - spent(store.state)
-
-
-def min_leg_budget(plan):
-    """Budget that must be left to start a leg: a fifth of the leg cap, from $0.25 to $3.50,
-    and never more than the leg cap, which is at most the whole budget."""
-    return min(max(plan["leg_usd"] / 5, 0.25), 3.5, plan["leg_usd"])
-
-
 def counted(leg):
-    """A failed leg or a model that could not run does not use an attempt."""
+    """A failed leg or a model that could not run was not an attempt."""
     return leg["reason"] not in ("error", "unavailable")
 
 
-def legs_left(store):
-    used = sum(1 for leg in store.state["legs"].values() if counted(leg))
-    return max(store.plan["max_legs"] - used, 0)
+def minutes_left(store):
+    return store.plan["hours"] * 60 - minutes_since(store.state["started"])
 
 
 def error_streak(store):
@@ -615,11 +549,8 @@ def start_block(store):
     """Why no new leg may start although the climb has not stopped, or None."""
     if not store.available_workers():
         return "no worker models are available"
-    if legs_left(store) == 0:
-        return f"all {store.plan['max_legs']} legs have been started"
-    left, needed = budget_left(store), min_leg_budget(store.plan)
-    if left < needed:
-        return f"{usd(left)} of the budget is left, and a new leg needs {usd(needed)}"
+    if minutes_left(store) < REFEREE_AFTER_MIN:
+        return f"less than {REFEREE_AFTER_MIN} minutes of the {fmt(store.plan['hours'])} hours are left"
     return None
 
 
@@ -632,13 +563,13 @@ def stop_reason(store):
     bound = plan.get("bound")
     if bound is not None and not better(plan, bound, score):
         return f"bound reached ({fmt(score)}{plan['unit']} cannot be improved past {fmt(bound)})"
-    if budget_left(store) <= 0:
-        return f"budget spent ({usd(spent(state))} of {usd(plan['budget_usd'])})"
+    if minutes_left(store) <= 0:
+        return f"time limit reached ({fmt(plan['hours'])} hours)"
     most = max(MIN_ERROR_STREAK, 2 * plan["workers"])
     if error_streak(store) >= most:
         return f"{most} legs in a row ended in an error"
     waves = state["pool_stalls"] // plan["workers"]
-    if waves >= plan["max_stalled_waves"]:
+    if waves >= MAX_STALLED_WAVES:
         return f"stalled ({waves} waves in a row found no new best)"
     if not store.running():
         return start_block(store)
@@ -647,8 +578,7 @@ def stop_reason(store):
 
 def referee_wait(store):
     """Minutes a leg runs before its first referee check; each stalled wave adds one interval."""
-    waves = min(store.state["pool_stalls"] // store.plan["workers"], MAX_HEADROOM_STEPS)
-    return store.plan["referee_after_min"] * (1 + waves)
+    return REFEREE_AFTER_MIN * (1 + store.state["pool_stalls"] // store.plan["workers"])
 
 
 # ---------------------------------------------------------------- prompts
@@ -736,20 +666,14 @@ def cmd_init(args):
         die(f"{store.dir} already holds the climb `{store.plan['slug']}`. Use another --state directory.")
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.slug):
         die("--slug must be lowercase letters, digits and single hyphens, such as `vliw-cycles`.")
-    if args.budget_usd is None and args.max_legs is None:
-        die("give --budget-usd, --max-legs, or both. A climb with no limit does not stop by itself.")
-    for name in ("workers", "samples", "baseline_runs", "timeout", "max_stalled_waves"):
+    for name in ("workers", "samples", "timeout"):
         if getattr(args, name) < 1:
-            die(f"--{name.replace('_', '-')} must be at least 1.")
-    if args.max_legs is not None and args.max_legs < 1:
-        die("--max-legs must be at least 1.")
-    for name in ("budget_usd", "leg_usd", "leg_minutes"):
-        if getattr(args, name) is not None and getattr(args, name) <= 0:
-            die(f"--{name.replace('_', '-')} must be above 0.")
+            die(f"--{name} must be at least 1.")
+    # A shorter leg would never reach its first referee check, and a shorter climb would start no leg.
+    for name in ("hours", "leg_hours"):
+        if not REFEREE_AFTER_MIN / 60 < getattr(args, name) < math.inf:
+            die(f"--{name.replace('_', '-')} must be a number of hours above {REFEREE_AFTER_MIN / 60}.")
     roster = worker_roster(args)
-    # One leg cannot use more than the whole budget. Without this, a budget below the
-    # amount a leg needs to start would be a climb in which no leg ever starts.
-    leg_usd = args.leg_usd if args.budget_usd is None else min(args.leg_usd, args.budget_usd)
     if len(set(args.keep)) != len(args.keep):
         die("the same --keep path is given twice.")
     base = git("rev-parse", "--verify", f"{args.base}^{{commit}}").stdout.strip()
@@ -769,25 +693,19 @@ def cmd_init(args):
     if taken:
         die(f"branches named for a climb `{args.slug}` exist ({taken[0]}, {len(taken)} in all). "
             "Choose another --slug, or delete them first.")
-    max_legs, derived = args.max_legs, False
-    if max_legs is None:
-        # Cost cannot always be read, so a dollar budget alone might never stop the climb.
-        max_legs, derived = max(5 * args.workers, math.ceil(args.budget_usd / 5)), True
     plan = {
         "slug": args.slug, "goal": " ".join(args.goal), "keep": args.keep, "eval": args.eval,
         "setup": args.setup, "direction": "minimize" if args.min else "maximize",
         "unit": f" {args.unit.strip()}" if args.unit.strip() else "", "base": base, "remote": remote,
-        "workers": args.workers, "budget_usd": args.budget_usd, "max_legs": max_legs,
-        "leg_usd": leg_usd, "leg_minutes": args.leg_minutes, "goal_score": args.target, "bound": args.bound,
+        "workers": args.workers, "hours": args.hours, "leg_hours": args.leg_hours,
+        "goal_score": args.target, "bound": args.bound,
         "samples": args.samples, "timeout": args.timeout, "hint_first": args.hint_first_leg,
-        "max_stalled_waves": args.max_stalled_waves, "referee_after_min": args.referee_after_min,
-        "reset_certainty": args.reset_certainty, "roster": roster,
-        "min_delta": 0.0, "baseline": None,
+        "roster": roster, "min_delta": 0.0, "baseline": None,
     }
     # The base commit is scored the way every candidate will be, each time in a new
     # checkout, so that the baseline and the noise include what a new checkout costs.
     started, scores = now(), []
-    for _ in range(args.baseline_runs):
+    for _ in range(BASELINE_RUNS):
         outcome = evaluate(plan, base)
         if outcome["error"]:
             die(f"the base commit does not score: {outcome['error']}. The evaluator must exit 0 and print, on "
@@ -803,13 +721,13 @@ def cmd_init(args):
             die(f"{flag} {fmt(limit)} is not better than the base commit's score of {fmt(outcome['score'])}"
                 f"{plan['unit']}, so the climb would stop before its first leg. Check {flag} and --min or --max.")
     plan["baseline"] = outcome["score"]
-    plan["min_delta"] = args.min_delta if args.min_delta is not None else noise
+    plan["min_delta"] = noise
     best = branch_name(plan, "best", 0)
     publish(plan, best, base)
     store.plan = plan
     store.state = {
         "incumbent": {"score": outcome["score"], "commit": base, "branch": best, "leg": None, "at": stamp()},
-        "next_best": 1, "next_leg": 1, "pool_stalls": 0, "legs": {},
+        "started": stamp(), "next_best": 1, "next_leg": 1, "pool_stalls": 0, "legs": {},
         "seen": {submission_key(submission_blobs(base, plan["keep"])): outcome["score"]},
     }
     store.save()
@@ -819,16 +737,13 @@ def cmd_init(args):
           f"a new best must win by more than {fmt(plan['min_delta'])}")
     print(f"one evaluation: {seconds:.1f}s in a new checkout")
     print("workers: " + ", ".join(f"{w['model']} ({w['effort'] or 'default'})" for w in roster))
-    budget = usd(args.budget_usd) if args.budget_usd is not None else "no dollar budget"
-    note = " (set from the budget at one leg per $5, at least five per relay; pass --max-legs to change it)" if derived else ""
-    print(f"limits: {budget}; at most {max_legs} legs{note}; "
-          f"each leg at most {usd(leg_usd)} and {fmt(args.leg_minutes)} minutes")
-    if noise > 0.01 * max(abs(outcome["score"]), 1e-12) and args.min_delta is None:
+    print(f"limits: {fmt(args.hours)} hours from now; each leg at most {fmt(args.leg_hours)} hours")
+    if noise > 0.01 * max(abs(outcome["score"]), 1e-12):
         print("warning: the score varies by more than 1% between runs of the same code. Raise --samples "
               "or fix the evaluator before starting legs, or noise will be promoted as progress.")
     if seconds > 300:
         print("warning: one evaluation takes more than five minutes. Every leg starts from a clean "
-              "checkout, so tell the user that much of each leg's budget will go to waiting.")
+              "checkout, so tell the user that much of each leg's time will go to waiting.")
 
 
 def cmd_leg_start(args):
@@ -858,7 +773,7 @@ def cmd_leg_start(args):
         "seed_branch": incumbent["branch"], "seed_commit": incumbent["commit"],
         "seed_score": incumbent["score"], "tier": tier,
         "target": stretch_target(plan, incumbent["score"], tier) if tier else None,
-        "thread": None, "started": stamp(), "ended": None, "reason": None, "usd": 0.0,
+        "thread": None, "started": stamp(), "ended": None, "reason": None,
         "tip": None, "best": None, "improved": False, "evals": [], "failed": {}, "idle_nudges": 0,
         "referee_after_min": referee_wait(store),
     }
@@ -878,20 +793,9 @@ def cmd_leg_start(args):
 
 def cmd_leg_thread(args):
     store = Store(args.state)
-    leg = store.leg(args.leg)
-    if leg["thread"] and leg["thread"] != args.thread:
-        # The cost so far was read from another thread, so it is not this leg's.
-        leg["usd"], leg["usd_at"] = 0.0, None
-    leg["thread"] = args.thread
+    store.leg(args.leg)["thread"] = args.thread
     store.save()
     print(f"leg {args.leg}: thread {args.thread}")
-
-
-def cmd_spend(args):
-    store = Store(args.state)
-    store.leg(args.leg)["usd"] = args.usd
-    store.save()
-    print(f"leg {args.leg}: {usd(args.usd)}; climb total {usd(spent(store.state))}")
 
 
 def cmd_leg_end(args):
@@ -901,7 +805,6 @@ def cmd_leg_end(args):
     if leg["ended"]:
         die(f"leg {args.leg} already ended ({leg['reason']}).")
     check_leg(store, leg, final=True)
-    cost_read = refresh_spend(store, leg, force=True)
     leg["ended"], leg["reason"] = stamp(), args.reason
     # A leg that broke, or that the climb stopped, says nothing about a plateau.
     ran_its_course = args.reason in ("plateau", "cap", "idle")
@@ -925,9 +828,6 @@ def cmd_leg_end(args):
           f"{'found a new best' if leg['improved'] else 'no new best'}; {branch_note}")
     if leg["failed"]:
         print(f"{len(leg['failed'])} of its commits could not be scored; history.jsonl has each error")
-    if not cost_read:
-        print(f"warning: could not read this leg's final cost, so the budget counts {usd(leg['usd'])} for it. "
-              f"Correct it with `climb.py spend --leg {args.leg} --usd X` if you know it.")
     report(store)
 
 
@@ -950,17 +850,9 @@ def cmd_idle(args):
 
 def cmd_check(args):
     store = Store(args.state)
-    unread = []
     for leg in store.running():
         check_leg(store, leg)
-        if not refresh_spend(store, leg):
-            unread.append(str(leg["leg"]))
-    store.save()
     report(store)
-    if unread:
-        print(f"warning: could not read the cost of leg {', '.join(unread)} with `amp threads usage`, so the "
-              "budget still counts the last value read. If this repeats, record the cost with "
-              "`climb.py spend --leg N --usd X`.")
 
 
 def cmd_status(args):
@@ -997,13 +889,13 @@ def cmd_verdict(args):
         die("no verdict in that line. Pass the referee's answer line, such as "
             "'VERDICT: RESET; certainty: 85; reason: ...'. Without one, leave the leg running.")
     decision, certainty = match.group(1).upper(), int(match.group(2))
-    reset = decision == "RESET" and certainty >= store.plan["reset_certainty"]
+    reset = decision == "RESET" and certainty >= RESET_CERTAINTY
     store.log(event="referee", leg=leg["leg"], decision=decision, certainty=certainty, reset=reset, line=args.line[:300])
     if reset:
         print(f"end it with --reason plateau: the referee answered RESET at certainty {certainty}")
     else:
         print(f"leave it running: the referee answered {decision} at certainty {certainty}, "
-              f"and a reset needs RESET at {store.plan['reset_certainty']} or more")
+              f"and a reset needs RESET at {RESET_CERTAINTY} or more")
 
 
 def cmd_close(args):
@@ -1035,7 +927,8 @@ def cmd_close(args):
     errored = sum(leg["reason"] == "error" for leg in legs)
     unavailable = sum(leg["reason"] == "unavailable" for leg in legs)
     print(f"legs: {len(legs) - unavailable} run, {improved} found a new best, {errored} ended in an error; "
-          f"{unavailable} skipped for unavailable models; cost of the legs {usd(spent(state))}")
+          f"{unavailable} skipped for unavailable models")
+    print(f"time: {minutes_since(state['started']) / 60:.1f} of {fmt(plan['hours'])} hours")
     print(f"stopped because: {stop_reason(store) or 'closed before a stop condition'}")
     print(f"history: {store.dir / 'history.jsonl'}")
 
@@ -1054,33 +947,24 @@ def report(store):
                       "with leg-thread, or, when there is none, end it with --reason error")
         elif stop:
             action = "end it with --reason stop: the climb has stopped"
-        elif leg["usd"] >= plan["leg_usd"]:
-            action = f"end it with --reason cap: it reached the {usd(plan['leg_usd'])} leg cap"
-        elif age >= plan["leg_minutes"]:
-            action = f"end it with --reason cap: it reached the {plan['leg_minutes']:.0f}-minute leg cap"
+        elif age >= plan["leg_hours"] * 60:
+            action = f"end it with --reason cap: it reached the {fmt(plan['leg_hours'])}-hour leg cap"
         elif age >= leg["referee_after_min"]:
             action = "ask the referee"
         else:
             action = f"leave it running (referee from {leg['referee_after_min']:.0f}m)"
         print(f"leg {leg['leg']} slot {leg['slot']} thread {leg['thread'] or '-'} age {age:.0f}m "
               f"{leg['model']} ({leg['effort'] or 'default'}) "
-              f"best {fmt(leg['best'])} evals {len(leg['evals'])} spent {usd(leg['usd'])}: {action}")
-    budget = f" of {usd(plan['budget_usd'])}" if plan.get("budget_usd") is not None else ""
-    used = plan["max_legs"] - legs_left(store)
-    print(f"spent: {usd(spent(state))}{budget}; legs started: {used} of {plan['max_legs']}; "
-          f"stalled waves: {state['pool_stalls'] // plan['workers']} of {plan['max_stalled_waves']}")
-    unpriced = [str(leg["leg"]) for leg in store.running()
-                if leg["thread"] and leg["usd"] == 0 and minutes_since(leg["started"]) >= 20]
-    if unpriced and plan.get("budget_usd") is not None:
-        print(f"warning: leg {', '.join(unpriced)} shows no cost after 20 minutes. Legs on a subscription "
-              "connection report none, so the dollar budget is not limiting this climb. The limit of "
-              f"{plan['max_legs']} legs and the {plan['leg_minutes']:.0f}-minute cap on each leg still apply.")
+              f"best {fmt(leg['best'])} evals {len(leg['evals'])}: {action}")
+    print(f"time: {minutes_since(state['started']) / 60:.1f} of {fmt(plan['hours'])} hours; "
+          f"legs started: {len(state['legs'])}; "
+          f"stalled waves: {state['pool_stalls'] // plan['workers']} of {MAX_STALLED_WAVES}")
     if stop:
         print(f"stop: {stop}")
         return
     blocked = start_block(store)
     taken = {leg["slot"] for leg in store.running()}
-    free = [slot for slot in range(plan["workers"]) if slot not in taken][: legs_left(store)]
+    free = [slot for slot in range(plan["workers"]) if slot not in taken]
     if blocked or not free:
         print(f"start legs in slots: none{f' ({blocked})' if blocked else ''}")
     else:
@@ -1107,33 +991,23 @@ def main():
     init.add_argument("--remote", default="origin", help="remote that legs push to (default: origin)")
     init.add_argument("--local", action="store_true",
                       help="legs are worktrees of this repository and push nothing")
-    init.add_argument("--workers", type=int, default=1, help="relays to run in parallel (default: 1)")
+    # No defaults for these three: the user confirms them before the climb starts.
+    init.add_argument("--workers", type=int, required=True, help="relays to run in parallel")
+    init.add_argument("--hours", type=float, required=True, help="stop the climb this many hours after init")
+    init.add_argument("--leg-hours", type=float, required=True, help="stop each leg after this many hours")
     init.add_argument("--level", choices=("deep", "standard"),
                       help="rotate through the panel's workers at this effort level (default: deep)")
     init.add_argument("--model", help="pin every leg to one model instead of rotating (uses its default effort)")
     init.add_argument("--effort", help="override worker effort instead of using --level (max becomes xhigh on Neon)")
-    init.add_argument("--budget-usd", type=float, help="stop when the legs' recorded cost reaches this")
-    init.add_argument("--max-legs", type=int,
-                      help="stop after this many legs (default: five per relay, or one per $5 of budget if that is more)")
-    init.add_argument("--leg-usd", type=float, default=45.0, help="cap on one leg's cost (default: 45)")
-    init.add_argument("--leg-minutes", type=float, default=240.0,
-                      help="cap on one leg's running time, for when its cost cannot be read (default: 240)")
     init.add_argument("--target", type=float, help="stop when the best score reaches this")
     init.add_argument("--bound", type=float, help="score that cannot be passed, such as a proven minimum or 100")
     init.add_argument("--samples", type=int, default=1, help="evaluator runs per candidate; the median counts")
-    init.add_argument("--baseline-runs", type=int, default=3, help="runs of the base commit that measure noise")
-    init.add_argument("--min-delta", type=float, help="margin a new best must win by (default: measured noise)")
-    init.add_argument("--timeout", type=int, default=600, help="seconds allowed per evaluator or setup run")
+    init.add_argument("--timeout", type=int, default=600,
+                      help="seconds allowed per evaluator or setup run (default: 600)")
     init.add_argument("--setup", metavar="CMD",
                       help="command run in each new checkout before the evaluator, such as installing dependencies")
     init.add_argument("--hint-first-leg", action="store_true",
                       help="give the first legs a stretch target too; for a base that is already optimized")
-    init.add_argument("--max-stalled-waves", type=int, default=4,
-                      help="stop after this many waves in a row with no new best (default: 4)")
-    init.add_argument("--referee-after-min", type=float, default=15.0,
-                      help="minutes before a leg's first referee check (default: 15)")
-    init.add_argument("--reset-certainty", type=int, default=80,
-                      help="certainty a RESET verdict needs before the leg is stopped (default: 80)")
     init.set_defaults(run=cmd_init)
 
     start = commands.add_parser("leg-start", help="open a leg and print the first prompt for its thread")
@@ -1144,11 +1018,6 @@ def main():
     thread.add_argument("--leg", type=int, required=True)
     thread.add_argument("--thread", required=True, help="thread ID or URL")
     thread.set_defaults(run=cmd_leg_thread)
-
-    spend = commands.add_parser("spend", help="record a leg's cost by hand, when `check` could not read it")
-    spend.add_argument("--leg", type=int, required=True)
-    spend.add_argument("--usd", type=float, required=True, help="the leg's total cost so far")
-    spend.set_defaults(run=cmd_spend)
 
     end = commands.add_parser("leg-end", help="score a stopped leg's commits a last time, then delete its branch")
     end.add_argument("--leg", type=int, required=True)
