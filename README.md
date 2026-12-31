@@ -2,6 +2,10 @@
 
 Skills, plugins and configuration for coding agents. `link-all.sh` installs them into the user's agent directories.
 
+## Saved prompts
+
+`prompts/` holds copies of prompts saved in Amp under Settings → Prompts. The file name is the name that runs the prompt. `link-all.sh` does not install them, so change both copies together.
+
 ## Skills that run several agents
 
 Five skills start other agents. They differ in what those agents share, and each names its neighbors in its description.
