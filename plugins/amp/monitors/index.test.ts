@@ -11,12 +11,21 @@ const events: { thread: string; content: string; steer: boolean }[] = []
 const rejected = new Set<string>()
 const blocked = new Map<string, () => void>()
 let sequence = 0
+let activeLeases = 0, leaseRequests = 0, keepAliveFails = false
 const contexts: PluginToolContext[] = []
-const leases = { acquired: 0, released: 0 }
 plugin({
 	system: {
 		workspaceRoot: new URL('file:///tmp'),
-		executor: { async keepAlive() { leases.acquired++; return { unsubscribe() { leases.released++ } } } },
+		executor: {
+			kind: 'remote',
+			async keepAlive() {
+				if (keepAliveFails) throw new Error('not an orb')
+				leaseRequests++
+				activeLeases++
+				let open = true
+				return { unsubscribe() { if (open) { open = false; activeLeases-- } } }
+			},
+		},
 	},
 	helpers: { filePathFromURI: () => '/tmp' },
 	logger: { log() {} },
@@ -72,21 +81,6 @@ test('batches live stdout, handles split lines and final fragments, isolates std
 	expect((await list(ctx))[0].stderr_tail).toBe('diagnostic')
 })
 
-test('holds one orb keep-alive lease until the last running monitor finishes', async () => {
-	const ctx = context()
-	const before = { ...leases }
-	const first = await start(ctx, 'sleep 30', { persistent: true })
-	await start(ctx, 'sleep 0.2')
-	await until(async () => (await list(ctx)).some((m: { status: string }) => m.status.startsWith('exited')))
-	await Bun.sleep(50)
-	expect(leases.acquired - before.acquired).toBe(1)
-	expect(leases.released - before.released).toBe(0)
-	await call('monitor_stop', ctx, { id: first.id })
-	await until(() => leases.released - before.released === 1)
-	await start(ctx, 'sleep 30', { persistent: true })
-	await until(() => leases.acquired - before.acquired === 2)
-})
-
 test('silent persistent watchers stay silent; stop is idempotent and thread-scoped', async () => {
 	const ctx = context(), other = context()
 	const m = await start(ctx, 'sleep 30', { persistent: true })
@@ -109,7 +103,7 @@ test('timeout terminates the watcher, reports once', async () => {
 
 test('starts without a confirmation UI', async () => {
 	const ctx = context()
-	await start(ctx, 'echo automatic')
+	await start(ctx, 'echo automatic', { timeout_ms: 86400000 })
 	await until(() => messages(ctx).length === 2)
 	expect(messages(ctx)[0].content).toContain('automatic')
 	expect((await list(ctx))[0].status).toBe('exited: 0')
@@ -118,9 +112,37 @@ test('starts without a confirmation UI', async () => {
 test('invalid input never launches commands', async () => {
 	const ctx = context()
 	await expect(start(ctx, 'true', { persistent: true, timeout_ms: 50 })).rejects.toThrow('not both')
-	await expect(start(ctx, 'true', { timeout_ms: 3600001 })).rejects.toThrow('timeout_ms')
+	await expect(start(ctx, 'true', { timeout_ms: 86400001 })).rejects.toThrow('timeout_ms')
 	await expect(start(ctx, 'true', { workdir: 'relative' })).rejects.toThrow('absolute')
 	expect(await list(ctx)).toEqual([])
+})
+
+test('refuses pipelines that would hold a followed stream\'s lines back', async () => {
+	const ctx = context()
+	const held = {
+		"sleep 2; tail -n +1 -F /tmp/gate.log | grep --line-buffered -E 'EXIT|FAILED' | head -n 20": '`head`',
+		'journalctl -fu amp-svc-web -n 0 -o cat | sort': '`sort`',
+		'tail -F /tmp/app.log | tail -n 5': '`tail`',
+		'tail -F /tmp/app.log | grep ERROR': '`grep` after a pipe needs --line-buffered',
+		'cargo build 2>&1 | rg -i error': '`rg` after a pipe needs --line-buffered',
+	}
+	for (const [command, reason] of Object.entries(held))
+		await expect(start(ctx, command)).rejects.toThrow(reason)
+	expect(await list(ctx)).toEqual([])
+	for (const command of [
+		"tail -n 0 -F /tmp/app.log | grep --line-buffered -E 'ERROR|FATAL'",
+		'tail -F /tmp/app.log | grep -m 1 --line-buffered ready',
+		"journalctl -fu amp-svc-web | stdbuf -oL sort",
+		"sleep 30; echo 'a | head' || head",
+	]) await start(ctx, command, { persistent: true })
+	expect(await list(ctx)).toHaveLength(4)
+})
+
+test('a finite command may end in a tool that prints at exit', async () => {
+	const ctx = context()
+	await start(ctx, 'seq 3 | tail -n 1')
+	await until(() => messages(ctx).length === 2)
+	expect(messages(ctx)[0].content).toContain('3\\n')
 })
 
 test('nonzero exit and invalid workdir produce diagnostics', async () => {
@@ -230,7 +252,7 @@ for (const shutdown of ['exit', 'SIGTERM', 'SIGKILL'] as const) {
 		const script = `
 import plugin from ${JSON.stringify(join(import.meta.dir, 'index.ts'))};
 let start;
-plugin({ system: { workspaceRoot: null, executor: { keepAlive: () => Promise.reject(new Error('not an orb')) } }, logger: { log() {} },
+plugin({ system: { workspaceRoot: null }, logger: { log() {} },
   registerTool(t) { if (t.name === 'monitor_start') start = t.execute },
   threads: { get(id) { return { id, async appendUserMessage() {} } } }
 });
@@ -251,3 +273,39 @@ ${shutdown === 'exit' ? `while (!(await Bun.file(${JSON.stringify(pidFile)}).exi
 		}
 	})
 }
+
+test('holds one keep-alive lease while any monitor runs and releases it when all stop', async () => {
+	await until(() => activeLeases === 0)
+	const before = leaseRequests
+	const a = context(), b = context()
+	const first = await start(a, 'sleep 30', { persistent: true })
+	await until(() => activeLeases === 1)
+	const second = await start(b, 'sleep 30', { persistent: true })
+	await Bun.sleep(50)
+	expect(activeLeases).toBe(1)
+	expect(leaseRequests - before).toBe(1)
+	await call('monitor_stop', a, { id: first.id })
+	expect(activeLeases).toBe(1)
+	await call('monitor_stop', b, { id: second.id })
+	expect(activeLeases).toBe(0)
+})
+
+test('releases the lease when the last monitor exits or times out', async () => {
+	const ctx = context()
+	await start(ctx, 'true')
+	await until(async () => (await list(ctx))[0].status.startsWith('exited'))
+	await until(() => activeLeases === 0)
+	await start(ctx, 'sleep 30', { timeout_ms: 100 })
+	await until(async () => (await list(ctx)).some((m: { status: string }) => m.status === 'timed out'))
+	await until(() => activeLeases === 0)
+})
+
+test('monitors still work when keep-alive is unavailable', async () => {
+	keepAliveFails = true
+	try {
+		const ctx = context()
+		await start(ctx, "printf 'ok\\n'")
+		await until(() => messages(ctx).some(e => e.content.includes('"ok\\n"')))
+		expect(activeLeases).toBe(0)
+	} finally { keepAliveFails = false }
+})

@@ -18,6 +18,12 @@ or when it needs to react to a log or event stream. You can also ask directly:
 }
 ```
 
+Every stage after a pipe writes to a pipe, so it must flush each line (`grep --line-buffered`,
+`sed -u`, `awk` with `fflush()`, `stdbuf -oL`). `monitor_start` refuses a `grep` or `rg` after a
+pipe without `--line-buffered`, and a followed stream (`tail -F`, `journalctl -f`, `docker logs -f`,
+`inotifywait -m`) piped into `head`, `sort`, `uniq`, `wc`, `tac` or `tail -n`, which print only
+when their input ends. To stop after N matches, use `grep -m N --line-buffered`.
+
 The command starts immediately, without a plugin confirmation dialog. The working directory defaults
 to the workspace root; pass an absolute `workdir` to override it.
 Each newline-terminated stdout line becomes external-data context in the owning
@@ -30,13 +36,15 @@ Silent watchers make no AI calls. Delivered events can incur normal inference co
 - `monitor_list`: running/completed monitors, status, last 8,192 UTF-16 code units of stderr, delivery errors.
 - `monitor_stop`: stop by returned `id`; only the owning thread can stop it.
 
-Timeout defaults to 5 minutes, maximum 1 hour. `persistent: true` disables the
+Timeout defaults to 5 minutes, maximum 24 hours (86400000 ms). `persistent: true` disables the
 timeout and cannot be combined with `timeout_ms`. Stop on completion of the user's
 goal. Persistent means **plugin-process lifetime**, not durable background automation.
-While any monitor is running, the plugin holds an orb keep-alive lease
-(`amp.system.executor.keepAlive()`), so an idle thread's orb does not sleep under it.
-The lease is best effort and consumes orb runtime credits: manual pauses, insufficient
-credits, and provider runtime limits can still pause the orb. Outside orbs it is skipped.
+While at least one monitor is running (in any thread served by this plugin process), the
+plugin holds one orb keep-alive lease (`amp.system.executor.keepAlive()`), so the orb does not
+pause under a long-running watched job; it is released when the last monitor stops, exits,
+or times out, and on plugin shutdown. The lease is best-effort (manual pauses, credits and
+provider limits still apply) and keeps the orb billed, so stop monitors when their goal is
+reached. Outside an orb the request is rejected, logged, and monitors work as before.
 The plugin does not restart watchers after reload, crash, or pause.
 A guardian inside each monitor's process group watches a control pipe. On stop,
 payload exit, or plugin death (including SIGKILL), pipe EOF triggers TERM followed
