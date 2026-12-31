@@ -1,5 +1,5 @@
-import { afterEach, expect, test, spyOn } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { afterAll, afterEach, expect, test, spyOn } from 'bun:test'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -8,7 +8,10 @@ import plugin from './index'
 
 const tools = new Map<string, PluginToolDefinition>()
 const events: { thread: string; content: string; steer: boolean }[] = []
-const rejected = new Set<string>()
+const failures = new Map<string, number>()
+const state = mkdtempSync(join(tmpdir(), 'amp-monitor-state-'))
+process.env.XDG_STATE_HOME = state
+afterAll(() => rmSync(state, { recursive: true, force: true }))
 const blocked = new Map<string, () => void>()
 let sequence = 0
 let activeLeases = 0, leaseRequests = 0, keepAliveFails = false
@@ -33,7 +36,8 @@ plugin({
 	threads: { get(id: string) { return {
 		id,
 		async appendUserMessage(message: { content: string }, options: { steer: boolean }) {
-			if (rejected.has(id)) throw new Error('offline')
+			const left = failures.get(id) ?? 0
+			if (left > 0) { failures.set(id, left - 1); throw new Error('HTTP 503') }
 			if (blocked.has(id)) await new Promise<void>(resolve => blocked.set(id, resolve))
 			events.push({ thread: id, content: message.content, steer: options.steer })
 		},
@@ -117,25 +121,10 @@ test('invalid input never launches commands', async () => {
 	expect(await list(ctx)).toEqual([])
 })
 
-test('refuses pipelines that would hold a followed stream\'s lines back', async () => {
+test('refuses a pipeline that would hold a followed stream\'s lines back', async () => {
 	const ctx = context()
-	const held = {
-		"sleep 2; tail -n +1 -F /tmp/gate.log | grep --line-buffered -E 'EXIT|FAILED' | head -n 20": '`head`',
-		'journalctl -fu amp-svc-web -n 0 -o cat | sort': '`sort`',
-		'tail -F /tmp/app.log | tail -n 5': '`tail`',
-		'tail -F /tmp/app.log | grep ERROR': '`grep` after a pipe needs --line-buffered',
-		'cargo build 2>&1 | rg -i error': '`rg` after a pipe needs --line-buffered',
-	}
-	for (const [command, reason] of Object.entries(held))
-		await expect(start(ctx, command)).rejects.toThrow(reason)
+	await expect(start(ctx, 'tail -F /tmp/app.log | grep --line-buffered ERROR | head -n 20')).rejects.toThrow('`head`')
 	expect(await list(ctx)).toEqual([])
-	for (const command of [
-		"tail -n 0 -F /tmp/app.log | grep --line-buffered -E 'ERROR|FATAL'",
-		'tail -F /tmp/app.log | grep -m 1 --line-buffered ready',
-		"journalctl -fu amp-svc-web | stdbuf -oL sort",
-		"sleep 30; echo 'a | head' || head",
-	]) await start(ctx, command, { persistent: true })
-	expect(await list(ctx)).toHaveLength(4)
 })
 
 test('a finite command may end in a tool that prints at exit', async () => {
@@ -163,24 +152,82 @@ test('oversized stdout stops instead of flooding the thread', async () => {
 	expect(messages(ctx).every(e => e.content.length < 1000)).toBe(true)
 })
 
-test('delivery failure stops the watcher without retrying the append', async () => {
-	const ctx = context(); rejected.add(ctx.thread.id)
-	await start(ctx, "printf 'event\\n'; sleep 30")
+test('an event and the final notice survive a failed delivery', async () => {
+	const ctx = context(); failures.set(ctx.thread.id, 1)
+	await start(ctx, 'echo event')
 	await until(async () => Boolean((await list(ctx))[0].delivery_error))
-	expect((await list(ctx))[0].status).toContain('delivery failed')
 	expect(messages(ctx)).toHaveLength(0)
+	await until(() => messages(ctx).length === 2)
+	expect(messages(ctx)[0].content).toContain('event\\n')
+	expect(messages(ctx)[1].content).toContain('Monitor exited: 0')
+	expect((await list(ctx))[0].delivery_error).toBeUndefined()
 })
 
-test('slow delivery has a bounded queue and stops the producer', async () => {
+test('an outage does not stop a monitor that keeps printing, and nothing is lost', async () => {
+	const ctx = context(); failures.set(ctx.thread.id, 2)
+	await start(ctx, 'for i in $(seq 9); do echo line $i; sleep 0.25; done')
+	await until(() => messages(ctx).some(e => e.content.includes('Monitor exited: 0')), 8000)
+	const text = messages(ctx).map(e => JSON.parse(e.content.split('\n').at(-1)!)).join('')
+	expect(text.match(/line \d/g)).toEqual(Array.from({ length: 9 }, (_, i) => `line ${i + 1}`))
+}, 10000)
+
+test('a line printed just before the timeout is delivered', async () => {
+	const ctx = context()
+	await start(ctx, 'sleep 0.4; echo DONE; sleep 30', { timeout_ms: 500 })
+	await until(() => messages(ctx).length === 2)
+	expect(messages(ctx)[0].content).toContain('DONE')
+	expect(messages(ctx)[1].content).toContain('timed out')
+})
+
+test('a process that left the group and holds stdout neither delays the end notice nor dies', async () => {
+	const ctx = context(), file = join(state, 'survived')
+	await start(ctx, `setsid bash -c 'sleep 4; echo ready; touch ${file}' & sleep 0.3; echo started`)
+	await until(() => messages(ctx).some(e => e.content.includes('Monitor exited: 0')), 3500)
+	expect(existsSync(file)).toBe(false)
+	await until(() => existsSync(file), 4000)
+	expect(messages(ctx)).toHaveLength(2)
+}, 9000)
+
+test('a watcher that waits for a process by name does not find itself', async () => {
+	const ctx = context()
+	await start(ctx, 'while pgrep -f amp-monitor-no-such-job >/dev/null; do sleep 0.1; done; echo job ended')
+	await until(() => messages(ctx).length === 2)
+	expect(messages(ctx)[0].content).toContain('job ended')
+})
+
+test('commands keep their quoting, heredocs and exit status', async () => {
+	const ctx = context()
+	await start(ctx, `x='a  "b" $HOME'; cat <<'EOF'\n$x \`y\` \\\\ $1\nEOF\necho "$x" "[\${AMP_MONITOR_COMMAND-unset}]"; exit 3`)
+	await until(() => messages(ctx).length === 2)
+	const text = JSON.parse(messages(ctx)[0].content.split('\n').at(-1)!)
+	expect(text).toBe('$x `y` \\\\ $1\na  "b" $HOME [unset]\n')
+	expect((await list(ctx))[0].status).toBe('exited: 3')
+})
+
+test('a delivery that hangs costs neither output nor the exit status', async () => {
 	const ctx = context(); blocked.set(ctx.thread.id, () => {})
-	await start(ctx, "while true; do echo event; sleep 0.23; done")
-	await until(async () => (await list(ctx))[0].status !== 'running')
-	expect((await list(ctx))[0].status).toContain('queue limit')
+	await start(ctx, 'for i in $(seq 9); do echo line $i; sleep 0.25; done; exit 7')
+	await until(async () => (await list(ctx))[0].status !== 'running', 5000)
+	const release = blocked.get(ctx.thread.id)!
+	blocked.delete(ctx.thread.id); release()
+	await until(() => messages(ctx).some(e => e.content.includes('Monitor exited: 7')))
+	const text = messages(ctx).map(e => JSON.parse(e.content.split('\n').at(-1)!)).join('')
+	expect(text.match(/line \d/g)).toEqual(Array.from({ length: 9 }, (_, i) => `line ${i + 1}`))
+}, 8000)
+
+test('output collected during an outage survives a stop', async () => {
+	const ctx = context(); failures.set(ctx.thread.id, 1)
+	const m = await start(ctx, 'echo first; sleep 0.4; echo second; sleep 30')
+	await Bun.sleep(700)
+	await call('monitor_stop', ctx, { id: m.id })
+	await until(() => messages(ctx).length === 3)
+	expect(messages(ctx)[1].content).toContain('second')
+	expect(messages(ctx)[2].content).toContain('stopped by request')
 })
 
 test('enforces the per-thread active monitor limit', async () => {
 	const ctx = context()
-	for (let i = 0; i < 5; i++) await start(ctx, 'sleep 30', { persistent: true })
+	for (let i = 0; i < 20; i++) await start(ctx, 'sleep 30', { persistent: true })
 	await expect(start(ctx, 'sleep 30')).rejects.toThrow('limit')
 })
 
@@ -201,8 +248,8 @@ test('sustained stdout is stopped after 30 batches per minute', async () => {
 	const ctx = context()
 	await start(ctx, 'while true; do echo event; sleep 0.23; done')
 	await until(async () => (await list(ctx))[0].status !== 'running', 10000)
-	expect((await list(ctx))[0].status).toContain('rate/queue limit')
-	await until(() => messages(ctx).length === 31)
+	expect((await list(ctx))[0].status).toContain('rate limit')
+	await until(() => messages(ctx).length === 32)
 }, 12000)
 
 function descendantCommand(pidFile: string, retainStdio: boolean, naturalExit: boolean) {
@@ -260,7 +307,7 @@ await start(${JSON.stringify({ command: descendantCommand(pidFile, false, false)
   { thread: { id: 'T-host-test' } });
 ${shutdown === 'exit' ? `while (!(await Bun.file(${JSON.stringify(pidFile)}).exists())) await Bun.sleep(10); process.exit(0);` : 'setInterval(() => {}, 1000);'}
 `
-		const host = Bun.spawn(['bun', '-e', script], { stdout: 'ignore', stderr: 'pipe' })
+		const host = Bun.spawn(['bun', '-e', script], { stdout: 'ignore', stderr: 'pipe', env: { ...process.env } })
 		try {
 			const pid = await readPID(pidFile)
 			if (shutdown !== 'exit') host.kill(shutdown)
@@ -287,7 +334,7 @@ test('holds one keep-alive lease while any monitor runs and releases it when all
 	await call('monitor_stop', a, { id: first.id })
 	expect(activeLeases).toBe(1)
 	await call('monitor_stop', b, { id: second.id })
-	expect(activeLeases).toBe(0)
+	await until(() => activeLeases === 0)
 })
 
 test('releases the lease when the last monitor exits or times out', async () => {
@@ -308,4 +355,71 @@ test('monitors still work when keep-alive is unavailable', async () => {
 		await until(() => messages(ctx).some(e => e.content.includes('"ok\\n"')))
 		expect(activeLeases).toBe(0)
 	} finally { keepAliveFails = false }
+})
+
+test('a new plugin process tells the thread about monitors the old one took down', async () => {
+	const script = (body: string) => `
+if (process.env.HURRY) { const wait = setTimeout; globalThis.setTimeout = f => wait(f, 1) }
+import plugin from ${JSON.stringify(join(import.meta.dir, 'index.ts'))};
+let start;
+plugin({ system: { workspaceRoot: null, executor: { keepAlive: () => Promise.reject(new Error('not an orb')) } }, logger: { log() {} },
+  registerTool(t) { if (t.name === 'monitor_start') start = t.execute },
+  threads: { get(id) { return { id, async appendUserMessage(m) { if (process.env.OFFLINE) throw new Error('HTTP 503'); console.log(JSON.stringify({ id, content: m.content })) } } } }
+});
+${body}`
+	const dir = mkdtempSync(join(tmpdir(), 'amp-monitor-restart-test-'))
+	const run = (body: string, env = {}) => Bun.spawn(['bun', '-e', script(body)], { stdout: 'pipe', stderr: 'inherit', env: { ...process.env, XDG_STATE_HOME: dir, ...env } })
+	const watch = (command: string) => `await start(${JSON.stringify({ command, description: 'gate', workdir: '/tmp', persistent: true })}, { thread: { id: 'T-restarted' } });`
+	try {
+		const old = run(`${watch('echo finished')} await Bun.sleep(500); ${watch('sleep 30 # the gate')} process.stderr.write(''); setInterval(() => {}, 1000)`)
+		await until(() => { try { return readdirSync(join(dir, 'amp-monitors')).some(name => readFileSync(join(dir, 'amp-monitors', name), 'utf8').includes('the gate')) } catch { return false } }, 5000)
+		old.kill('SIGKILL'); await old.exited
+		// Every retry fails here, so the record must stay for the process after it.
+		await run('await Bun.sleep(1500); process.exit(0)', { OFFLINE: '1', HURRY: '1' }).exited
+		const next = run('await Bun.sleep(300); process.exit(0)')
+		const sent = (await new Response(next.stdout).text()).trim().split('\n').map(line => JSON.parse(line))
+		expect(sent).toHaveLength(1)
+		expect(sent[0].id).toBe('T-restarted')
+		expect(sent[0].content).toContain('Monitor lost')
+		expect(sent[0].content).toContain('sleep 30 # the gate')
+		expect(await new Response(run('await Bun.sleep(300); process.exit(0)').stdout).text()).toBe('')
+
+		// It finished, but the thread could not be told. Calling it lost would invite a rerun.
+		const offline = run(`${watch('echo deployed; exit 4')} setInterval(() => {}, 1000)`, { OFFLINE: '1' })
+		await Bun.sleep(1200)
+		offline.kill('SIGKILL'); await offline.exited
+		const late = await new Response(run('await Bun.sleep(300); process.exit(0)').stdout).text()
+		expect(late).toContain('Monitor exited: 4')
+		expect(late).not.toContain('Monitor lost')
+		expect(late).not.toContain('monitor_list')
+	} finally { rmSync(dir, { recursive: true, force: true }) }
+}, 15000)
+
+test('takes a fresh lease every minute, so one failed renewal cannot pause the orb', async () => {
+	await until(() => activeLeases === 0)
+	rmSync(join(state, 'amp-monitors'), { recursive: true, force: true }) // records of the hosts killed above
+	const interval = spyOn(globalThis, 'setInterval').mockImplementation((() => ({ unref() {} })) as never)
+	try {
+		const held: boolean[] = [], tools = new Map<string, PluginToolDefinition>()
+		plugin({
+			system: { workspaceRoot: null, executor: { async keepAlive() {
+				const mine = held.push(true) - 1
+				if (mine === 1) { held[mine] = false; throw new Error('HTTP 500') }
+				return { unsubscribe() { held[mine] = false } }
+			} } },
+			logger: { log() {} },
+			registerTool(tool: PluginToolDefinition) { tools.set(tool.name, tool) },
+			threads: { get: () => ({ async appendUserMessage() {} }) },
+		} as unknown as PluginAPI)
+		const [tick, every] = interval.mock.calls[0] as unknown as [() => void, number]
+		expect(every).toBeLessThan(240000)
+		tick(); expect(held).toEqual([])
+		const ctx = { thread: { id: 'T-lease' } } as unknown as PluginToolContext
+		const m = JSON.parse(await tools.get('monitor_start')!.execute({ command: 'sleep 30', description: 'lease', workdir: '/tmp', persistent: true }, ctx) as string)
+		await until(() => held.length === 1); expect(held).toEqual([true])
+		tick(); await until(() => held.length === 2); expect(held).toEqual([true, false])
+		tick(); await until(() => !held[0]); expect(held).toEqual([false, false, true])
+		await tools.get('monitor_stop')!.execute({ id: m.id }, ctx)
+		await until(() => !held.includes(true))
+	} finally { interval.mockRestore() }
 })
