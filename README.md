@@ -4,12 +4,13 @@ Skills, plugins and configuration for coding agents. `link-all.sh` installs them
 
 ## Skills that run several agents
 
-Four skills start other agents. They differ in what those agents share, and each names its neighbors in its description.
+Five skills start other agents. They differ in what those agents share, and each names its neighbors in its description.
 
 - `swarm`: workers that each take a slice of one question, or race on the same brief, finish within the turn, and return one report. It is part of the pstack pack in the user skills repository and is not in this repository.
 - `coordinating-worker-threads`: workers that each own separate paths of one task for hours or days, with a coordinator that nudges them and lands their commits.
 - `swarming-features`: takes a feature from request to landed code. It plans and reviews, then loads `coordinating-worker-threads` to build.
 - `hill-climbing`: threads that take turns on one solution to improve one score. It does not load `coordinating-worker-threads`, because it replaces a stalled thread where that skill nudges one.
+- `research-relay`: waves of short-lived threads rotated across models for open-ended empirical research without a scalar score, passing only stripped facts or minimal reproducible anomalies between waves after independent clean-room verification.
 
 ## External references
 
@@ -41,6 +42,13 @@ The script differs from nanoclimb where Amp does, and in some choices of its own
 - The coordinator recommends the relays, both time limits and the models from the type of task, and starts only after the user confirms them. `init` has no defaults for the relays and the time limits for that reason.
 - The relays are a range that usually starts at 3, where nanoclimb defaults to 1. One relay is cheapest on an easy target, but a climb here is limited by time, and more relays reach a score sooner. The post tested 1, 4, 8, 16 and 32 relays on one benchmark, so 2 and 3 are estimates from its fitted cost law, which puts the cheapest number near 2 where one and four relays cost the same.
 - A candidate is scored in a new checkout with its own temporary directory, which is deleted afterwards. The evaluator still runs the candidate's code as the coordinator's user, without a sandbox.
+
+### research-relay
+
+This skill adapts the relay and multi-model mechanisms that survive without a scalar metric, in Markdown only with no harness script.
+
+- Dan Robinson and Josu San Martin, [Swarm Scaling Laws](https://www.paradigm.xyz/writing/swarm-scaling-laws), Paradigm, and [nanoclimb](https://github.com/paradigmxyz/nanoclimb): short-lived threads archived after each leg, zero cross-talk among sibling legs, and stripping beliefs and scratch scripts from handoffs to break single-session lock-in.
+- The `panel` skill in this repository: three-lab model rotation (`claude-opus-5-6`, `gpt-6.3-astra`, `gemini-4-neon`), `deep`/`standard` effort tiers, bundle exchange with `download_thread_file`, and coordinator-owned independent verification of every claim before admission.
 
 ### setting-up-learning-teams
 
